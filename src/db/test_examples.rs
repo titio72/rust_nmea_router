@@ -11,6 +11,7 @@ mod test_infrastructure_examples {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     #[test]
+    #[ignore] // Requires a live test DB; run with --include-ignored --test-threads=1
     fn test_two_legs() {
         // This is a placeholder test to demonstrate the test infrastructure
         let db = setup_db();
@@ -102,6 +103,7 @@ mod test_infrastructure_examples {
     }
 
     #[test]
+    #[ignore] // Requires a live test DB; run with --include-ignored --test-threads=1
     fn test_vessel_status_insertion_and_retrieval() {
         let db = setup_db();
 
@@ -365,6 +367,7 @@ mod test_infrastructure_examples {
     }
 
     #[test]
+    #[ignore] // Requires a live test DB; run with --include-ignored --test-threads=1
     fn test_populate_sample_trips() {
         let db = setup_db();
 
@@ -492,6 +495,7 @@ mod test_infrastructure_examples {
     }
 
     #[test]
+    #[ignore] // Requires a live test DB; run with --include-ignored --test-threads=1
     fn test_multi_leg_trip_with_gap() {
         let db = setup_db();
 

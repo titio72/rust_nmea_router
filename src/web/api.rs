@@ -4533,8 +4533,8 @@ mod tests {
         }
 
         // GET routes that should not exist in RO mode
+        // (/export_trip is intentionally available in RO mode since f03c97a)
         let get_routes = [
-            "/export_trip?id=1",
             "/list_exports",
             "/tracking/status",
             "/metrics/status",
