@@ -292,9 +292,9 @@ Mooring status is broadcast as a non-standard path `vessel.mooringStatus` (0 = u
 
 Converts NMEA2000 messages to legacy NMEA0183 sentences and broadcasts them over UDP for compatibility with chart plotters and external navigation software.
 
-Supported sentences: `RMC`, `GGA`, `MWV`, `HDT`, `HDM`, `ROT`, `XDR`, `RPM`, `VHW`, `DPT`.
+Supported sentences: `RMC`, `GGA`, `ZDA`, `MWV`, `HDT`, `HDM`, `ROT`, `XDR`, `RPM`, `VHW`, `DPT`, plus `!AIVDM` for AIS (messages 1/2/3, 5, 18, 24A/B).
 
-Rate-limited to 1 message per second per sentence type. Configurable broadcast address and bind address in `config.json`.
+Rate-limited to 1 sentence per second per stream (sentence type, split further by instance, wind reference, or AIS MMSI). Configurable destination and bind address in `config.json`. Full spec: [UDP_BROADCASTER_SPECS.md](UDP_BROADCASTER_SPECS.md).
 
 ---
 

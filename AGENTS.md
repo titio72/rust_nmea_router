@@ -188,10 +188,10 @@ The application decodes Automatic Identification System (AIS) messages from the 
 The application broadcasts real-time vessel data in SignalK v1.7.0 delta format over WebSocket connections. Data includes navigation (position, speed, heading), environment (wind, temperature, pressure), and AIS targets with SI units (m/s, radians, Kelvin, Pascals). Broadcasting is rate-limited per path with configurable intervals.
 
 ### UDP NMEA0183 Broadcasting
-The application converts NMEA2000 data to legacy NMEA0183 sentences and broadcasts them over UDP for compatibility with marine instruments and chart plotters. Supported sentences include RMC, GGA, MWV, HDT, HDM, ROT, XDR, RPM, VHW, DPT. Broadcasting is rate-limited to 1 message per second per sentence type.
+The application converts NMEA2000 data to legacy NMEA0183 sentences and broadcasts them over UDP for compatibility with marine instruments and chart plotters. Supported sentences: RMC, GGA, ZDA, MWV, HDT, HDM, ROT, XDR, RPM, VHW, DPT, plus `!AIVDM` (AIS messages 1/2/3, 5, 18, 24A/B). Broadcasting is rate-limited to 1 sentence per second per stream (sentence type, split further by instance, wind reference, or AIS MMSI). Full spec: `docs/UDP_BROADCASTER_SPECS.md`.
 
 ### Web Interface
-The application provides a REST API for programmatic access to trip data, vessel tracks, environmental metrics, and speed distributions. An HTML dashboard offers interactive visualization with Google Maps integration for trip tracks and real-time AIS target monitoring.
+The application provides a REST API for programmatic access to trip data, vessel tracks, environmental metrics, and speed distributions. An HTML dashboard offers interactive visualization with Leaflet maps (OpenStreetMap tiles) for trip tracks and real-time AIS target monitoring.
 
 - `/compass.html` — Compass Deviation page. Date range and minimum-speed filters; renders a polar chart with one radial segment per 10° heading sector, extending outward for positive mean deviation and inward for negative, sourced from `GET /api/compass_deviation`.
 
@@ -222,64 +222,47 @@ Every 60 seconds, the following stats are to be reported:
 
 ## Rules
 
-Coding convention:
-1. Backend is written in Rust
-2. Frontend is html and javascript
-3. Use underscore _ to separate words in function names
-4. Use PascalCase for struct names
-5. Never use now() in function, unless the function is a handler that generates an event (for example, when a NMEA 2000 message is received, it's legit to use now() to generate the timestamp of the event. If a function in invoked because an event is generated, it will have the timestamp as parameter)
-6. Configuration fields are read only - any status that under control of the application is to be read and written from the database
-All the code, AI or human generated, must follow this rules.
-7. All the timestamps are in UTC
-8. All the durations are milliseconds
-9. Longitude and latitude are in decimal degrees and with the precision of 1 meter or better
-10. The speeds are in Knots and distances in nautical miles
-11. Temperatures are in Celsius
-12. Barometric pressure is in Pa
-13. Humidity is in percentage
-14. Average angles are calculated by averaging sin(angle) and cos(angle), and calculating the atan of the average sin and average cos
-15. For other measures, the preferred aggregation is the median, unless it's too expensive and we can revert to average
-16. Distances between two locations are calculated using the Haversine formula
-17. Bearing from a position to another is calculated using the Haversine formula
-18. Angles are in decimal degrees and normalized to 0..360 degrees range
-19. NMEA2000 messages use different units. The structure and classes representing NMEA2000 messages will expose accessors to read the values in the original units (the unit must be explicit in the name of the accessor, like get_angle_radiants), and will expose additional accessors to read values in the application units (like: get_angle_degrees)
-20. The application relies on a MySQL database for persistence
-21. Conversion from magnetic angles and true angles are performed using WMM 2025
+All code, AI or human generated, must follow these rules.
+
+**Stack:**
+- Backend is written in Rust; frontend is HTML and JavaScript
+- Persistence is MySQL/MariaDB
+
+**Naming:**
+- Functions and modules: `snake_case` (e.g., `calculate_position_from_bearing`)
+- Structs and types: `PascalCase` (e.g., `VesselStatusRecord`, `TripSummary`)
+- Constants: `UPPER_CASE`
+- NMEA2000 messages use their own units. Message structs expose accessors in the original units, with the unit explicit in the name (`get_angle_radians`), plus accessors in application units (`get_angle_degrees`)
+
+**Time:**
+- All timestamps are UTC (`SystemTime`, never local time)
+- All durations are in **milliseconds** (`u64` or `Duration`)
+- Never call `now()` (`SystemTime::now()`) except in a handler that generates an event: when an NMEA2000 message is received, `now()` timestamps that event. Functions invoked because of an event receive the timestamp as a parameter and never compute it internally
+
+**Units (non-negotiable):**
+- Position: decimal degrees (latitude/longitude), precision of 1 meter or better
+- Speed: knots
+- Distance: nautical miles
+- Angles: decimal degrees, normalized to 0..360
+- Temperature: Celsius
+- Barometric pressure: Pascals (Pa)
+- Humidity: percentage (0-100)
+
+**Calculations:**
+- Average angles by averaging `sin(angle)` and `cos(angle)`, then `atan2(avg_sin, avg_cos)`; never the arithmetic mean of the angles
+- For other measures, prefer the median; fall back to the average only when the median is too expensive
+- Distance and bearing between two positions: Haversine formula
+- Magnetic ↔ true angle conversion: WMM 2025
+
+**Configuration:**
+- Configuration fields are read-only; any state under the application's control is read from and written to the database
 
 ## Agent Guidelines
 
 ### Overview
-These guidelines are for AI agents (including GitHub Copilot) working on the NMEA2000 Router codebase. Follow these principles to maintain code quality, consistency, and architectural integrity.
+These guidelines are for AI agents (including GitHub Copilot) working on the NMEA2000 Router codebase. Follow these principles, and the [Rules](#rules) above, to maintain code quality, consistency, and architectural integrity.
 
-### Code Style & Conventions
-
-**Naming & Structure:**
-- Function names: `snake_case` (e.g., `calculate_position_from_bearing`)
-- Struct/Type names: `PascalCase` (e.g., `VesselStatusRecord`, `TripSummary`)
-- Module names: `snake_case`
-- Constants: `UPPER_CASE`
-
-**Timestamp & Duration Rules:**
-- All timestamps are `SystemTime` in UTC (never local time)
-- All durations are in **milliseconds** as `u64` or `Duration`
-- Never call `std::time::SystemTime::now()` except in event handlers
-- Pass timestamps as parameters to functions; never compute them internally
-
-**Units (Non-Negotiable):**
-- Position: decimal degrees (latitude/longitude), precision ≥ 1 meter
-- Speed: knots
-- Distance: nautical miles
-- Temperature: Celsius
-- Pressure: Pascals (Pa)
-- Humidity: percentage (0-100)
-- Angles: decimal degrees (0-360 range)
-- Durations: milliseconds
-
-**Calculations:**
-- Use Haversine formula for: distance between positions, bearing/heading
-- Average angles: `atan2(avg_sin, avg_cos)` not simple arithmetic mean
-- Prefer median over arithmetic mean for data aggregation (unless performance-critical)
-- NMEA2000 accessors: `get_<measurement>_<original_units>()` → returns in original units; also provided: `get_<measurement>_<app_units>()`
+Project layout, build and test commands, system names (local / boat / Railway), and the mandatory docs/install/deployment sync checklist live in [CLAUDE.md](CLAUDE.md). They apply to every agent, not only Claude.
 
 ### Database & Persistence
 
@@ -290,16 +273,18 @@ These guidelines are for AI agents (including GitHub Copilot) working on the NME
 - Transactions required for multi-statement operations
 - Use individual `exec_drop()` calls within transaction, not multi-statement SQL
 
-**Test Database:**
-- Use `test_config.json` (loaded automatically in test mode)
-- Run tests with `--test-threads=1` for database tests
-- Call `reset_test_db()` at start of each test for clean state
-- Mark database tests with `#[test]` and `#[ignore]` (require explicit `--ignored` flag)
-
 ### Testing Strategy
 
+How to run tests, and the DB-test requirements (`#[ignore]`, `test_config.json`, `--test-threads=1`), are in [CLAUDE.md §Testing](CLAUDE.md#testing).
+
+**Where tests live:**
+- `src/db/test_helpers.rs` - Helper functions and utilities
+- `src/db/test_examples.rs` - Example/integration tests
+- `src/db/operations/test_data.rs` - Batch test data operations
+- Inline tests in implementation files (with `#[cfg(test)]`)
+
 **Use the Test Infrastructure:** (`src/db/test_helpers.rs`)
-- `setup_db()` → Creates test database and resets it
+- `setup_db()` → Loads `test_config.json`, connects, and calls `reset_test_db()` (start every DB test with it)
 - `add_test_trip()` → Insert test trip with realistic data
 - `add_test_vessel_status()` → Add vessel status records
 - `generate_track()` → Create track with waypoints
@@ -321,26 +306,6 @@ fn test_my_feature() {
     assert_eq!(result.description, "Test Trip");
 }
 ```
-
-### File Organization
-
-**Core Modules:**
-- `src/db/` - Database layer (types, operations, test helpers)
-- `src/db/operations/` - CRUD operations (trip.rs, vessel_status.rs, query.rs, etc.)
-- `src/nmea2k/` - NMEA2000 message handling and parsing
-- `src/web/` - REST API (api.rs, server.rs, websocket.rs)
-- `src/*.rs` - Business logic (vessel_monitor, environmental_monitor, trip.rs)
-
-**Test Files:**
-- `src/db/test_helpers.rs` - Helper functions and utilities
-- `src/db/test_examples.rs` - Example/integration tests
-- `src/db/operations/test_data.rs` - Batch test data operations
-- Inline tests in implementation files (with `#[cfg(test)]`)
-
-**Documentation:**
-- `docs/*.md` is the folder for documentation
-- Only `README.md`, `AGENTS.md` (this file), `CLAUDE.md`, `DB_ANALYST.md`, and `TODO.md` are in the root folder
-- When a new feature is added, `README.md` must updated automatically 
 
 ### Common Patterns
 

@@ -20,7 +20,7 @@ This project is a learning and production-grade effort, inspired by https://gith
   - AIS Aid-to-Navigation (129041)
   - AIS Static Data (129794, 129809, 129810)
   - AIS UTC & Date Report (129793)
-- **REST API & Web Interface**: JSON endpoints for trips, track data, environmental metrics, and speed distribution analysis, plus responsive web dashboard with interactive charts and Google Maps integration
+- **REST API & Web Interface**: JSON endpoints for trips, track data, environmental metrics, and speed distribution analysis, plus responsive web dashboard with interactive charts and maps (Leaflet + OpenStreetMap)
 - **SignalK v1.7.0 Broadcaster**: Real-time WebSocket streaming of vessel data in SignalK delta format with SI units (m/s, radians, Kelvin, Pa) for position, speed, heading, wind, temperature, humidity, and pressure
 - **Adaptive Database Persistence**:
   - Moored vessels: 5-minute intervals
@@ -374,28 +374,12 @@ Or from another device on the same network:
 http://<your-server-ip>:8080
 ```
 
-### Google Maps Integration
+### Maps
 
-The trip detail pages include interactive Google Maps showing GPS tracks. To enable this feature:
+The map pages (`trip.html`, `plan.html`, `navigation-areas.html`, `fix-engine-status.html`) use [Leaflet](https://leafletjs.com/) with [OpenStreetMap](https://www.openstreetmap.org/) tiles. No API key or configuration is needed.
 
-1. **Get a Google Maps API Key**:
-   - Visit the [Google Cloud Console](https://console.cloud.google.com/)
-   - Create a new project or select an existing one
-   - Enable the "Maps JavaScript API"
-   - Create credentials (API Key)
-   - Optionally restrict the API key to your domain for security
-
-2. **Configure the API Key**:
-   - Open `static/trip.html` in your web browser's developer tools or a text editor
-   - Replace `YOUR_API_KEY_HERE` in the Google Maps script tag with your actual API key:
-   ```html
-   <script async defer src="https://maps.googleapis.com/maps/api/js?key=YOUR_ACTUAL_API_KEY"></script>
-   ```
-
-3. **API Key Security Note**: 
-   - For production use, consider server-side API key management
-   - Restrict the API key to specific domains and enable only the required APIs
-   - Monitor API usage in the Google Cloud Console
+- Leaflet and its fullscreen plugin are served locally from `static/libs/`, fetched by `download_libs.sh`.
+- Map tiles are loaded by the browser from `tile.openstreetmap.org`, so the base map needs internet access. Tracks and markers are drawn from the router's own API, so they still render without internet, just with no base map under them.
 
 ### Features
 
@@ -410,11 +394,10 @@ The trip detail pages include interactive Google Maps showing GPS tracks. To ena
 
 #### Trip Detail View
 - **Trip Overview**: Complete trip information including start/end times, total distance, and activity breakdowns
-- **Interactive Map**: Google Maps integration showing the complete GPS track with:
-  - Red track line showing the vessel's path
-  - Green start marker and red end marker
-  - Satellite view by default with map type controls
-  - Clickable markers showing start/end timestamps
+- **Interactive Map**: Leaflet map (OpenStreetMap tiles) showing the complete GPS track with:
+  - Track line colored by speed, with a hover popup per point
+  - Green start flag and red end flag; markers for the navigation window start/end when one is set
+  - Fullscreen control, distance measure tool, and a lat/lon readout panel
   - Automatic zoom to fit the entire track
 - **Interactive Charts**: Four charts displaying:
   - **Boat Speed Chart**: Average speed over time (filtered for underway periods)
@@ -598,23 +581,39 @@ wscat -c ws://localhost:8080/signalk/v1/stream
 
 ### Supported Data Paths
 
-The broadcaster converts NMEA2000 messages to SignalK paths with SI units:
+The broadcaster (`src/signalk_broadcaster.rs`) converts NMEA2000 messages to SignalK paths with SI units, in the own-vessel context (see [Message Format](#message-format)). AIS targets use their own contexts and paths: see [SignalK Integration for AIS](#signalk-integration-for-ais).
 
 | NMEA2000 PGN | SignalK Path | Units | Description |
 |--------------|--------------|-------|-------------|
-| 129025 | navigation.position | degrees | Latitude/Longitude |
+| 129025 | navigation.position | decimal degrees | `{latitude, longitude}` object |
+| 129029 | navigation.gnss.methodQuality | string | GNSS fix method (`GNSS Fix`, `DGNSS`, `RTK Fixed`…) |
+| 129539 | navigation.gnss.horizontalDilution | — | HDOP (sent only when available) |
+| 129539 | navigation.gnss.verticalDilution | — | VDOP (sent only when available) |
+| 129539 | navigation.gnss.timeDilution | — | TDOP (sent only when available) |
+| 129539 | navigation.gnss.mode | string | Actual GNSS mode (e.g. 2D/3D) |
 | 129026 | navigation.speedOverGround | m/s | Speed over ground |
-| 129026 | navigation.courseOverGroundTrue | radians | Course over ground (true) |
-| 127250 | navigation.headingTrue | radians | Vessel heading (true) |
-| 130306 | environment.wind.speedOverGround | m/s | True wind speed |
-| 130306 | environment.wind.angleTrueGround | radians | True wind angle |
+| 129026 | navigation.courseOverGroundTrue | radians | Course over ground (true); omitted when the bus reports none (stationary) |
+| 127250 | navigation.headingMagnetic | radians | Magnetic heading (only magnetic-referenced messages are used) |
+| 127250 | navigation.headingTrue | radians | Magnetic heading + variation (from the PGN, else WMM at the last position) |
+| 128259 | navigation.speedThroughWater | m/s | Speed through water |
+| 127257 | navigation.roll | radians | Roll (sent only when available) |
+| 128267 | environment.depth.belowTransducer | meters | Depth below transducer |
 | 130306 | environment.wind.speedApparent | m/s | Apparent wind speed |
 | 130306 | environment.wind.angleApparent | radians | Apparent wind angle |
-| 130312 | environment.water.temperature | Kelvin | Water temperature |
-| 130312 | environment.outside.temperature | Kelvin | Air/cabin temperature |
+| 130306 | environment.wind.speedOverGround | m/s | True wind speed, computed from apparent wind and SOG |
+| 130306 | environment.wind.angleTrueGround | radians | True wind angle (relative to the bow), computed from apparent wind and SOG |
+| 130312 | environment.water.temperature | Kelvin | Temperature source 0 (sea) |
+| 130312 | environment.air.inside.engineroom.temperature | Kelvin | Temperature source 3 (engine room) |
+| 130312 | environment.air.inside.maincabin.temperature | Kelvin | Temperature source 4 (main cabin) |
+| 130312 | environment.air.outside.temperature | Kelvin | Any other temperature source |
 | 130313 | environment.outside.relativeHumidity | ratio (0-1) | Relative humidity |
 | 130314 | environment.outside.pressure | Pascals | Atmospheric pressure |
-| 126992 | navigation.datetime | ISO 8601 | GPS date/time |
+| 126992 | navigation.datetime | ISO 8601 | GNSS date/time |
+| 126992 | vessel.timeSyncStatus | string | Router's time sync status (non-standard path) |
+| 126992 | vessel.timeSkewMs | ms | System time vs NMEA time skew (non-standard path) |
+| — | notifications.router.\<alarm\> | object | Health monitor alarms (`state`: `alarm`/`warn`/`normal`), e.g. `notifications.router.stream_stale.position`; see [AGENTS.md §Health Monitor](AGENTS.md#health-monitor) |
+
+Wind: only apparent-referenced 130306 messages are used; true wind from the bus is ignored. True wind is recomputed from the last SOG; if no SOG was received in the last second, the apparent values are sent on the true-wind paths too.
 
 ### Message Format
 
@@ -622,14 +621,16 @@ SignalK delta messages follow the v1.7.0 specification:
 
 ```json
 {
-  "context": "vessels.self",
+  "context": "vessels.urn:mrn:signalk:uuid:<vessel-uuid>",
   "updates": [{
     "source": {
       "label": "N2K-22",
       "type": "NMEA2000",
       "src": "22",
-      "pgn": 129026
+      "pgn": 129026,
+      "deviceInstance": 0
     },
+    "$source": "N2K-22.22",
     "timestamp": "2026-02-17T12:00:00.000Z",
     "values": [
       {
@@ -729,20 +730,22 @@ Example: A vessel with MMSI 123456789 uses context `vessels.urn:mrn:imo:mmsi:123
 
 | PGN | SignalK Path | Units | Description |
 |-----|--------------|-------|-------------|
-| 129038, 129039, 129040 | navigation.position | degrees | Target position (latitude/longitude) |
-| 129038, 129039, 129040 | navigation.speedOverGround | m/s | Vessel speed over ground |
+| 129038, 129039, 129040, 129041, 129793 | navigation.position | decimal degrees | Target position (`{latitude, longitude}`) |
+| 129038, 129039, 129040 | navigation.speedOverGround | m/s | Speed over ground |
 | 129038, 129039, 129040 | navigation.courseOverGroundTrue | radians | Course over ground (true) |
-| 129038, 129039, 129040 | navigation.headingTrue | radians | Vessel heading (true) |
-| 129038 | navigation.state | string | Navigation status (e.g., "UnderWayEngine", "AtAnchor") |
-| 129040, 129039 | design.length | meters | Vessel length |
-| 129040, 129039 | design.beam | meters | Vessel beam (width) |
-| 129041 | navigation.atonType | string | Aid-to-navigation type |
-| 129794 | name | string | Vessel name |
-| 129794, 129809, 129810 | communication.callsignVhf | string | VHF call sign |
-| 129794, 129810 | design.aisShipType | string | IEC 61162-1 ship type |
+| 129038, 129039, 129040 | navigation.headingTrue | radians | Heading (true) |
+| 129038 | navigation.state | string | Navigation status (e.g. `"Under way engine"`, `"At anchor"`, `"Moored"`) |
+| 129040, 129794, 129810 | design.length | meters | Vessel length |
+| 129040, 129794, 129810 | design.beam | meters | Vessel beam (width) |
 | 129794 | design.draft | meters | Vessel draft |
-| 129794 | navigation.destination | string | Destination port |
-| All | sensors.ais.class | string | AIS class: "A", "B", or "AtoN" |
+| 129794, 129810 | design.aisShipType | number | AIS ship type code (e.g. `36` = sailing, `37` = pleasure craft) |
+| 129794, 129809, 129041 | name | string | Vessel name (aid-to-navigation name for 129041) |
+| 129794, 129810 | communication.callsignVhf | string | VHF call sign |
+| 129794 | navigation.destination | string | Destination |
+| 129041 | navigation.atonType | string | Aid-to-navigation type (e.g. `"Light"`, `"Beacon Cardinal N"`) |
+| All except 129793 | sensors.ais.class | string | AIS class: `"A"` (129038, 129794), `"B"` (129039, 129040, 129809, 129810) or `"AtoN"` (129041) |
+
+Numeric values are sent only when the message carries them (not-available fields are omitted). 129793 (UTC Date Report) contributes only the position.
 
 ### AIS Message Format
 
@@ -757,16 +760,18 @@ SignalK delta messages for AIS targets follow the v1.7.0 specification with cust
       "label": "N2K-205",
       "type": "NMEA2000",
       "src": "205",
-      "pgn": 129038
+      "pgn": 129038,
+      "deviceInstance": 0
     },
+    "$source": "N2K-205.205",
     "timestamp": "2026-02-17T12:00:00.000Z",
     "values": [
+      { "path": "navigation.state", "value": "Under way engine" },
+      { "path": "sensors.ais.class", "value": "A" },
       { "path": "navigation.position", "value": { "latitude": 43.630127, "longitude": 10.293377 } },
       { "path": "navigation.speedOverGround", "value": 5.144 },
       { "path": "navigation.courseOverGroundTrue", "value": 0.7854 },
-      { "path": "navigation.headingTrue", "value": 0.8727 },
-      { "path": "navigation.state", "value": "UnderWayEngine" },
-      { "path": "sensors.ais.class", "value": "A" }
+      { "path": "navigation.headingTrue", "value": 0.8727 }
     ]
   }]
 }
@@ -781,14 +786,16 @@ SignalK delta messages for AIS targets follow the v1.7.0 specification with cust
       "label": "N2K-205",
       "type": "NMEA2000",
       "src": "205",
-      "pgn": 129041
+      "pgn": 129041,
+      "deviceInstance": 0
     },
+    "$source": "N2K-205.205",
     "timestamp": "2026-02-17T12:00:00.000Z",
     "values": [
-      { "path": "navigation.position", "value": { "latitude": 43.625000, "longitude": 10.295000 } },
+      { "path": "sensors.ais.class", "value": "AtoN" },
       { "path": "navigation.atonType", "value": "Light" },
       { "path": "name", "value": "North Buoy #1" },
-      { "path": "sensors.ais.class", "value": "AtoN" }
+      { "path": "navigation.position", "value": { "latitude": 43.625000, "longitude": 10.295000 } }
     ]
   }]
 }
@@ -811,7 +818,7 @@ SignalK delta messages for AIS targets follow the v1.7.0 specification with cust
 
 ## NMEA0183 UDP Broadcasting
 
-The application broadcasts NMEA2000 data as standard NMEA0183 sentences over UDP, enabling integration with chart plotters, marine instrumentation, and other legacy NMEA0183-compatible devices.
+The application broadcasts NMEA2000 data as standard NMEA0183 sentences over UDP, enabling integration with chart plotters, marine instrumentation, and other legacy NMEA0183-compatible devices. The implementation is `src/udp_broadcaster.rs`; field-level details are in [docs/UDP_BROADCASTER_SPECS.md](docs/UDP_BROADCASTER_SPECS.md).
 
 ### What is NMEA0183?
 
@@ -825,61 +832,83 @@ Enable UDP broadcasting in your `config.json`:
 {
   "udp": {
     "enabled": true,
-    "address": "192.168.1.255:10110"
+    "address": "192.168.1.255:10110",
+    "bind_address": "0.0.0.0:0"
   }
 }
 ```
 
 - `enabled`: Enable or disable UDP broadcasting (default: `false`)
-- `address`: Broadcast destination (use `255.255.255.255:10110` for network-wide broadcast, or specific multicast/address)
+- `address`: Destination `host:port` (default: `192.168.1.255:10110`). A subnet broadcast address (anything containing `.255`) turns on `SO_BROADCAST`; a unicast or multicast address also works.
+- `bind_address`: Local address the socket binds to (default: `0.0.0.0:0`, any interface, ephemeral port). Set it (e.g. `192.168.1.10:0`) to choose the outgoing interface.
+
+If the socket cannot be bound at startup, the router logs an error, disables UDP output, and keeps running.
+
+Output also needs the runtime switch to be on: the **UDP Broadcasting** toggle on the dashboard (`POST /api/udp_broadcast/status`, see [docs/REST_API.md](docs/REST_API.md)). It is on until someone turns it off; the setting is stored in the database and survives restarts.
 
 ### Rate Limiting
 
-To prevent overwhelming receiving devices, the broadcaster enforces a **1 message per second per topic** rate limit. Each NMEA0183 sentence type (RMC, GGA, MWV, etc.) has its own 1-second throttle.
+Each sentence stream has its own throttle: at most one sentence per stream every ~1 s (minimum gap 900 ms, so a 1 Hz source is not halved to 0.5 Hz). Sentences arriving inside the window are dropped, not queued. Streams are per sentence type, and split further:
+- MWV: apparent and true separately
+- XDR: attitude; temperature, humidity and pressure per sensor instance
+- RPM: per engine instance
+- AIS: per MMSI and per message type
 
 ### Emitted Sentence Types
 
-| Sentence | PGN Source | Content | Rate |
-|----------|------------|---------|------|
-| **RMC** | 129029 | Position, Speed over Ground, Course over Ground, Date/Time | 1/s |
-| **GGA** | 129029 | Position, Altitude, Fix Quality, Satellite Count, HDOP | 1/s |
-| **ZDA** | 126992 | Date and Time (UTC) | 1/s |
-| **MWV** | 130306 | Wind Speed (knots) and Angle (degrees); Apparent (R) or True (T) | 1/s per type |
-| **HDT** | 127250 | True Heading (degrees) | 1/s |
-| **HDM** | 127250 | Magnetic Heading (degrees) | 1/s |
-| **ROT** | 127251 | Rate of Turn (degrees/minute) | 1/s |
-| **XDR** | 127257 | Attitude: Yaw, Pitch, Roll (degrees) | 1/s |
-| **XDR** | 130312 | Temperature (water, air, cabin) in Celsius | 1/s per instance |
-| **XDR** | 130313 | Humidity (percent) | 1/s per instance |
-| **XDR** | 130314 | Barometric Pressure (bar) | 1/s per instance |
-| **RPM** | 127488 | Engine RPM | 1/s per engine |
-| **VHW** | 128259 | Water Speed (knots) | 1/s |
-| **DPT** | 128267 | Water Depth (meters) and Offset | 1/s |
+Every sentence is sent as its own UDP datagram, with the `*hh` checksum and a CRLF terminator.
+
+| Sentence | PGN Source | Content |
+|----------|------------|---------|
+| **$IIRMC** | 129029 (with buffered 129025, 129026, 126992) | UTC time, position, SOG (knots, 1 decimal), COG (whole degrees true; empty when stationary), date |
+| **$IIGGA** | 129029 (with buffered 129025) | UTC time, position, fix quality, satellite count, HDOP, altitude (meters; empty when not reported) |
+| **$IIZDA** | 126992 | UTC time and date (local zone fields `00,00`) |
+| **$IIMWV** | 130306 | Wind angle (degrees) and speed (knots); `R` for apparent, `T` for any true reference |
+| **$IIHDT** | 127250 (true reference) | True heading (degrees) |
+| **$IIHDM** | 127250 (magnetic reference) | Magnetic heading (degrees) |
+| **$IIROT** | 127251 | Rate of turn (degrees/minute) |
+| **$IIXDR** | 127257 | Attitude: `YAW`, `PITCH`, `ROLL` (degrees), whichever are available, in one sentence |
+| **$IIXDR** | 130312 | Temperature (°C); transducer `WATER` (source 0, sea), `AIR` (1, outside), `CABIN` (2, inside), else `TEMP_<instance>` |
+| **$IIXDR** | 130313 | Humidity (percent); transducer `HUMIDITY_<instance>` |
+| **$IIXDR** | 130314 | Barometric pressure (bar); transducer `BARO_<instance>` |
+| **$IIRPM** | 127488 | Engine RPM, per engine instance |
+| **$IIVHW** | 128259 | Speed through water (knots); heading fields empty |
+| **$IIDPT** | 128267 | Depth (meters) and transducer offset (meters) |
+| **!AIVDM** | 129038 | AIS message 1/2/3: Class A position report |
+| **!AIVDM** | 129039 | AIS message 18: Class B position report |
+| **!AIVDM** | 129794 | AIS message 5: Class A static and voyage data, sent as two fragments |
+| **!AIVDM** | 129809 | AIS message 24 part A: Class B name |
+| **!AIVDM** | 129810 | AIS message 24 part B: Class B ship type, vendor, call sign, dimensions |
+
+Not converted to NMEA0183: 129040 (AIS Class B extended position), 129041 (AIS AtoN), 129793, 129539, 129284, 130310.
 
 ### Data Aggregation
 
-**RMC & GGA Sentences**: These sentences combine data from multiple sources:
-- **Position** (129025): Latitude/Longitude in DDMM.MMMM format
-- **COG/SOG** (129026): Course over ground (degrees), Speed over ground (knots)
-- **System Time** (126992): UTC date/time
-- **GNSS Data** (129029): Altitude, fix quality, satellite count, HDOP (triggers RMC and GGA emission)
+RMC and GGA are built from a state buffer that several PGNs update:
+- **Position**: 129025 rapid updates, overwritten by each 129029
+- **SOG/COG**: 129026
+- **Date/time**: 126992, overwritten by each 129029
+- **Fix quality, satellites, HDOP**: 129029
 
-State is buffered across messages and emitted when GnssPositionData arrives, ensuring consistent position, speed, course, and time across both sentences.
+Both sentences are emitted only when a 129029 (GNSS Position Data) arrives, so position, speed, course and time are consistent across them. RMC needs position, SOG and date/time; GGA needs position, time, fix quality, satellite count and HDOP. A 129029 without a fix carries no position and suppresses both.
+
+GGA fix quality is mapped from the GNSS method: no GNSS → 0, GNSS fix → 1, DGNSS → 2, precise GNSS → 4, RTK fixed → 5, RTK float → 6.
 
 ### Conversion Details
 
-- **Units**: Knots for speed, degrees for angles, meters for depth/altitude, Celsius for temperature, percent for humidity, bar for pressure
-- **Wind**: Apparent wind converted from PGN 130306 reference fields; true wind when reference indicates true wind
-- **Heading**: Magnetic headings sent as HDM; true headings sent as HDT
-- **Talker ID**: All sentences use `II` (Integrated Instrumentation) talker ID for multi-device aggregation
+- **Units**: knots for speed, degrees for angles, meters for depth, Celsius for temperature, percent for humidity, bar for pressure
+- **Wind**: passed through as received; `R` for apparent, `T` for true. Unlike SignalK and the database, true wind is not recomputed from SOG
+- **Heading**: passed through as received; HDM only for magnetic-referenced 127250 messages, HDT only for true-referenced ones. No variation is applied
+- **Time**: `HHMMSS`, without fractional seconds
+- **Talker ID**: `II` (Integrated Instrumentation) for all instrument sentences; `AI` for AIS (`!AIVDM`, channel A)
+- **AIS fragments**: messages 1/2/3, 18 and 24 fit one sentence. Message 5 (424 bits) is split into two fragments so each stays within the 82-character NMEA0183 limit; the fragments share a sequential message id (cycling 0-9), carry the fill bits on the last one only, and are sent back to back under one rate-limit check
 
 ### Example Usage
 
 **Chart Plotter Integration:**
-Most chart plotters can accept NMEA0183 input via UDP. Configure with:
-- Destination: Broadcast address of the router (e.g., `192.168.1.100:10110`)
-- Protocol: UDP
-- Sentence filters: Select desired sentence types (RMC, GGA, MWV, etc.)
+Most chart plotters and navigation apps accept NMEA0183 over UDP. Configure them to:
+- Listen on UDP port `10110` (the port in `udp.address`)
+- Accept the sentence types you need (RMC, GGA, MWV, AIVDM, etc.)
 
 **Custom Software:**
 Receive UDP packets and parse NMEA0183 sentences:
@@ -891,18 +920,20 @@ nc -ul 10110  # Listen and display raw NMEA0183 sentences
 
 **Example sentences:**
 ```
-$IIRMC,120000.00,A,5223.3876,N,01324.2288,E,5.2,45.0,T,,,140226
-$IIGGA,120000.00,5223.3876,N,01324.2288,E,1,12,1.5,100.0,M,,M,,
-$IIMWV,45.0,R,,5.2,N
-$IIHDT,45.0,T
+$IIRMC,120000,A,4337.8076,N,01017.6026,E,5.2,45,140226*2D
+$IIGGA,120000,4337.8076,N,01017.6026,E,1,12,0.9,14.2,M,0.0,M,,*54
+$IIZDA,120000,14,02,2026,00,00*5D
+$IIMWV,45.0,R,12.4,N,A*3B
+$IIHDM,42.0,M*14
+$IIXDR,C,18.5,C,WATER*09
+$IIXDR,P,1.0132,B,BARO_0*32
+$IIDPT,6.3,0.4,*6D
 ```
 
 ### Future Enhancements
 
 Planned features for UDP broadcasting:
-- Optional NMEA0183 checksum attachment (`*XX` format)
 - GST sentences (GNSS Positional Error)
-- Multiple transducer support for XDR sentences
 - Configurable rate limits per sentence type
 
 ### Future Enhancements for Web Interface
@@ -1299,39 +1330,14 @@ cargo test utilities::tests  # wind calculation and angle math
 
 ### Code Structure
 
-```
-src/
-├── main.rs                    # Application entry point
-├── config.rs                  # Configuration management
-├── db.rs                      # Database operations
-├── time_monitor.rs            # Time synchronization
-├── vessel_monitor.rs          # Vessel tracking
-├── environmental_monitor.rs   # Environmental data
-├── stream_reader.rs          # NMEA2000 frame assembly
-└── pgns/                     # PGN decoders
-    ├── mod.rs
-    ├── attitude.rs          # Attitude
-    ├── cog_sog.rs           # COG & SOG Rapid
-    ├── depth.rs          # Water Depth
-    ├── engine.rs          # Engine Data
-    ├── heading.rs          # Vessel Heading
-    ├── humidity.rs          # Humidity
-    ├── position.rs          # Position Rapid
-    ├── pressure.rs          # Actual Pressure
-    ├── rate_of_turn.rs          # Rate of Turn
-    ├── speed.rs          # Speed (Water)
-    ├── system_time.rs          # System Time
-    ├── temperature.rs          # Temperature
-    └── wind.rs          # Wind Data
-```
+The application is a Cargo workspace: the `nmea_router` crate (`src/`) holds the router, database layer, web server and auxiliary binaries, and the internal `nmea2k` crate (`nmea2k/`) holds the NMEA2000 protocol code (CAN backends, fast-packet reassembly, one decoder per PGN). The annotated file-by-file layout is maintained in a single place: **[CLAUDE.md §Project Structure](CLAUDE.md#project-structure)**.
 
 ## Development Guidelines & Architecture
 
 For detailed architectural guidance, coding conventions, testing strategies, and best practices, refer to **[AGENTS.md](AGENTS.md)**. This document contains:
 
-- **Code Style & Conventions**: Function naming (`snake_case`), struct naming (`PascalCase`), module organization
-- **Timestamp & Duration Rules**: UTC-only timestamps, millisecond durations, event handler patterns
-- **Unit Standards**: Knots, nautical miles, Celsius, Pascals, decimal degrees
+- **Rules**: Naming (`snake_case`, `PascalCase`), UTC-only timestamps, millisecond durations, event handler patterns, units (knots, nautical miles, Celsius, Pascals, decimal degrees), angle averaging
+- **Project layout & build/test commands**: see **[CLAUDE.md](CLAUDE.md)**
 - **Database Patterns**: Parameterized queries, transaction patterns, test infrastructure
 - **Testing Strategy**: Test helpers, data generation, tolerance-based assertions, serial execution
 - **Architecture Principles**: Layered design, state management, event-driven patterns

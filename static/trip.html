@@ -1303,7 +1303,7 @@
             voyageBarEl.setAttribute('motoring-distance', motoringDistance.toFixed(1));
             voyageBarEl.setAttribute('total-distance', totalDistance.toFixed(1));
 
-            // Save state globally (used by late-loading Google Maps recovery and segment markers)
+            // Save state globally (used by segment markers and chart redraws)
             currentTrackData = trackData;
             currentIsFullTrip = isFullTrip;
             currentNavStartTs = isFullTrip ? null : (trip.nav_start_timestamp || null);

@@ -224,7 +224,6 @@ In the Railway service → **Variables** tab, add:
 | `DATABASE_URL` | *(auto-set by MySQL plugin)* | `mysql://user:pass@host:port/dbname` |
 | `AUTH_PASSWORD` | your chosen password | Min. 12 characters recommended |
 | `SECURE_COOKIES` | `true` | Railway terminates TLS, so always true |
-| `GOOGLE_MAPS_KEY` | your API key | Optional, enables map view |
 | `LOG_LEVEL` | `info` | Optional (`trace`, `debug`, `info`, `warn`, `error`) |
 
 `PORT` is injected by Railway automatically — do not set it manually.
@@ -252,7 +251,6 @@ All variables override their counterparts in `config.json` at startup.
 | `PORT` | `web.port` | `8080` |
 | `AUTH_PASSWORD` | `web.auth_password` | `mysecretpassword` |
 | `SECURE_COOKIES` | `web.secure_cookies` | `true` |
-| `GOOGLE_MAPS_KEY` | `web.google_maps_api_key` | `AIza...` |
 | `LOG_LEVEL` | `logging.level` | `info` |
 
 There is no environment variable override for `sync.api_key` — set it directly in `config.json` (or the Railway config file secret). Do not commit a real API key to source control.

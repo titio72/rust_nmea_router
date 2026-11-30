@@ -68,7 +68,9 @@ cargo test config::tests      # Single module
 **Database tests** are marked `#[ignore]` and require:
 - A live MariaDB instance configured in `test_config.json`
 - `--test-threads=1` (shared DB state — parallel runs corrupt results)
-- Each test calls `reset_test_db()` at the start for a clean slate
+- Each test starts with `setup_db()` (from `src/db/test_helpers.rs`), which loads `test_config.json` and calls `reset_test_db()` for a clean slate
+
+Test helpers and where tests live: AGENTS.md §Testing Strategy.
 
 ---
 
@@ -76,29 +78,66 @@ cargo test config::tests      # Single module
 
 ```
 src/
-  main.rs                     # Entry point, CAN socket, async runtime
+  main.rs                     # Entry point: config, DB, CAN socket, spawns tasks
+  router_loop.rs              # CAN read loop: decode, filter, dispatch to monitors
   config.rs                   # Config loading/validation/defaults
-  vessel_monitor.rs           # Core state machine: position, speed, heading, mooring
+  error.rs                    # Top-level typed errors
+  frame_filter.rs             # PGN/source filter rules for incoming frames
+  app_metrics.rs              # CAN/NMEA processing counters (60 s periodic stats)
+  health.rs                   # Health monitor: stale streams, DB failures, loop lag → alarms
+  time_monitor.rs             # System time vs NMEA time skew detection
+  vessel_monitor.rs           # Core state machine: position, speed, heading, mooring; builds status reports
   vessel_status_handler.rs    # Persistence: status reports, trip state transitions
   trip.rs                     # Trip lifecycle, sailing/motoring breakdown
   mooring_detection.rs        # VMG-based mooring detection (180s window, 85% threshold)
   environmental_monitor.rs    # Wind, pressure, temperature, humidity aggregation
-  environmental_status_handler.rs
-  time_monitor.rs             # System time vs NMEA time skew detection
+  environmental_status_handler.rs  # Adaptive per-metric persistence of environmental data
   utilities.rs                # True wind calc, angle averaging, haversine
-  position_utils.rs
-  db/                         # Database layer (types, connection, operations)
-    operations/               # CRUD: trip.rs, vessel_status.rs, query.rs, gap_fill.rs
+  position_utils.rs           # Position samples, distance/bearing helpers
+  ais_target_cache.rs         # In-memory AIS targets (evicted after 4 h)
+  signalk_broadcaster.rs      # NMEA2000 → SignalK delta conversion
+  udp_broadcaster.rs          # NMEA2000 → NMEA0183 sentences over UDP
+  forecast.rs                 # Open-Meteo wind forecast fetch/parse
+  forecast_poller.rs          # Background forecast refresh task
+  polars.rs                   # Boat polar tables (CSV)
+  routing.rs                  # Isochrone weather routing (polars + forecast)
+  land_mask.rs                # Land/sea raster from GeoJSON, used by routing
+  bus_explorer/               # Router as an NMEA2000 node (address claim, ISO requests, heartbeat),
+                              #   device registry and bus warnings; names.rs generated from pgns.json
+  db/                         # Database layer
+    connection.rs, types.rs
+    operations/               # trip, trip_update, vessel_status, environmental, query, gap_fill,
+                              #   mooring_fix, forecast, sync, import_export, test_data
     test_helpers.rs           # setup_db(), add_test_trip(), assert_approx_equal()
+    test_examples.rs          # Example DB integration tests
   web/                        # Axum REST API + WebSocket (SignalK)
-    api.rs                    # Endpoint handlers
     server.rs                 # Router setup, CORS, static files
-    signalk.rs                # SignalK delta broadcaster
-  bin/gap_filler.rs           # Standalone backfill binary
-nmea2k/                       # Internal workspace crate: NMEA2000 parsing
-static/                       # Frontend HTML/JS/CSS dashboards
-scripts/backup.sh             # MySQL dump utility
+    api.rs                    # Endpoint handlers
+    auth.rs                   # JWT session cookies / login
+    signalk.rs                # /signalk/v1/stream WebSocket handler
+    signalk_messages.rs       # SignalK delta paths and vessel context
+    broadcast_manager.rs      # SignalK broadcast channels
+  gap_filler/                 # Log parser + record synthesizer for the gap_filler binary
+  legacy_import/              # WIP: import of pre-2020 trips from the legacy nmearouter DB (not compiled yet)
+  bin/                        # Extra binaries (see [[bin]] in Cargo.toml)
+    gap_filler.rs             # Backfill vessel_status/environmental_data from backup logs
+    mcp_server.rs             # The nmea_router MCP server (trip/track/metrics tools)
+    backfill_legs.rs          # Rebuild trip_legs_cache for all trips
+    backfill_pos_stats.rs     # Backfill point-of-sail columns on trips
+    trip_timing.rs            # Diagnostic: replay trip.html DB calls with timing spans
+nmea2k/                       # Internal workspace crate: NMEA2000 protocol
+  src/canbus.rs               # SocketCAN backend (Linux)
+  src/canbus_mock.rs          # No-op backend (other platforms)
+  src/stream_reader.rs        # Frame and fast-packet reassembly
+  src/fast_packet_writer.rs   # Fast-packet encoder (transmit side)
+  src/n2k_id.rs               # 29-bit CAN identifier helpers
+  src/message_handler.rs      # MessageHandler trait
+  src/pgns/                   # One pgnNNNNN.rs decoder per PGN; N2kMessage enum in message.rs
+static/                       # Dashboard pages (*.html), shared.css, js/, components/, images/
+                              #   libs/ is gitignored and fetched by download_libs.sh
+scripts/                      # backup.sh (MySQL dump), one-off SQL backfills, gen_pgn_names.py
 schema.sql                    # DB schema
+schema_migration_*.sql        # Schema migrations
 pgns.json                     # NMEA2000 PGN reference (1.3 MB)
 ```
 
@@ -107,7 +146,8 @@ pgns.json                     # NMEA2000 PGN reference (1.3 MB)
 ## Mandatory Coding Rules, Key Patterns & UI Conventions
 
 These apply to all code, AI-generated or otherwise. Full detail lives in AGENTS.md — don't restate it here, read it there:
-- Naming, units, timestamp/duration rules, angle averaging, Haversine, config read-only, SQL/transaction rules → AGENTS.md §Rules and §Code Style & Conventions.
+- Naming, units, timestamp/duration rules, angle averaging, Haversine, config read-only → AGENTS.md §Rules.
+- SQL/transaction rules, test helpers → AGENTS.md §Database & Persistence and §Testing Strategy.
 - Error handling, MySQL `DECIMAL`→`Bytes` conversion, transaction pattern → AGENTS.md §Common Patterns.
 - Code hygiene / no partial implementations → AGENTS.md §Code Hygiene & Cleanup.
 - Page layout, `shared-theme.js`/`shared.css`, `header-bar`/`level-1-container`, theme toggle IDs → AGENTS.md §UI structure.
