@@ -22,7 +22,7 @@ Output is rate-limited to **1 sentence per second per topic** to avoid flooding 
    - All fields have safe defaults via `#[serde(default)]`
 
 3. **Integration** (`src/router_loop.rs`)
-   - Called from `RouterLoop::handle_message` for every processed NMEA2000 frame
+   - Called from `RouterLoop::process_n2k_message` for every processed NMEA2000 frame, only while UDP output is enabled (see [Enabling Output](#enabling-output))
 
 ## Configuration
 
@@ -62,18 +62,29 @@ pub struct UdpConfig {
 - **Multicast**: `224.0.0.1:10110`
 - **Unicast**: `192.168.1.100:10110`
 
+### Enabling Output
+
+Sentences are sent only when **both** switches are on:
+
+1. `udp.enabled` in `config.json` (static; read at startup)
+2. The runtime toggle `udp_broadcast_enabled` in `system_status`, set from the dashboard's **UDP Broadcasting** toggle or `POST /api/udp_broadcast/status` (see `docs/REST_API.md`). A key that was never stored reads as on, so output is on until someone turns it off; the value survives restarts.
+
+`GET /api/config/capabilities` reports `udp_broadcast: true` only when the broadcaster actually initialized, so the dashboard hides the toggle otherwise.
+
 ## NMEA0183 Output
 
-All sentences use the `II` talker ID (integrated instrumentation). Each sentence ends with `\r\n` and includes an XOR checksum (`*XX`).
+Instrument sentences use the `II` talker ID (integrated instrumentation); AIS sentences use `AI` (`!AIVDM`). Each sentence is sent as its own UDP datagram, ends with `\r\n`, and includes an XOR checksum (`*XX`).
 
 ### Navigation
 
 #### RMC — Recommended Minimum Navigation Information
-Emitted when a `GnssPositionData` (PGN 129029) is received, provided position, SOG, COG, and date/time are all available.
+Emitted when a `GnssPositionData` (PGN 129029) is received, provided position, SOG and date/time are all available. COG is optional: receivers drop it when stationary, and the course field is then empty.
 
 ```
-$IIRMC,HHMMSS,A,DDMM.mmmm,N,DDDMM.mmmm,E,SOG,COG,,DDMMYY*XX\r\n
+$IIRMC,HHMMSS,A,DDMM.mmmm,N,DDDMM.mmmm,E,S.S,CCC,DDMMYY*XX\r\n
 ```
+
+SOG in knots with one decimal; COG in whole degrees true. The magnetic-variation and mode fields are not sent.
 
 State sources:
 - Position: `GnssPositionData` or `PositionRapidUpdate` (PGN 129025)
@@ -83,11 +94,13 @@ State sources:
 Rate-limit topic: `rmc`
 
 #### GGA — Global Positioning System Fix Data
-Emitted alongside RMC from `GnssPositionData`.
+Emitted alongside RMC from `GnssPositionData`, provided position, time, fix quality, satellite count and HDOP are available. A 129029 without a fix carries no position, which suppresses both RMC and GGA.
 
 ```
-$IIGGA,HHMMSS,DDMM.mmmm,N,DDDMM.mmmm,E,fix_quality,num_sats,hdop,altitude,M,0.0,M,,*XX\r\n
+$IIGGA,HHMMSS,DDMM.mmmm,N,DDDMM.mmmm,E,fix_quality,num_sats,H.H,A.A,M,0.0,M,,*XX\r\n
 ```
+
+Altitude in metres from `GnssPositionData` (empty field when not reported). Geoidal separation is always `0.0`.
 
 Fix quality mapping from `GnssMethod`:
 
@@ -154,7 +167,7 @@ Emitted from `WaterDepth` (PGN 128267).
 $IIDPT,DDD.D,OOO.O,*XX\r\n
 ```
 
-Fields: depth (metres), transducer offset (metres).
+Fields: depth (metres), transducer offset (metres; empty when not available).
 
 Rate-limit topic: `dpt`
 
@@ -232,7 +245,9 @@ Rate-limit topic: `rpm_<engine_instance>`
 
 ### AIS
 
-AIS messages are re-encoded as `!AIVDM` sentences (standard AIS VHF data-link messages, single-part).
+AIS messages are re-encoded as `!AIVDM` sentences (standard AIS VHF data-link messages) on channel `A`. Types 1/2/3, 18 and 24 fit a single sentence; type 5 is split into two fragments (see below).
+
+Not re-encoded: `AisClassBExtPositionReport` (PGN 129040), `AisAtonReport` (PGN 129041), `AisUtcDateReport` (PGN 129793).
 
 #### !AIVDM Type 1/2/3 — Class A Position Report
 From `AisClassAPositionReport` (PGN 129038).
@@ -250,6 +265,17 @@ Rate-limit topic: `ais_b_pos_<mmsi>`
 
 #### !AIVDM Type 5 — Class A Static & Voyage Data
 From `AisClassAStaticData` (PGN 129794).
+
+The 424-bit payload (71 armoured characters) does not fit one sentence within the 82-character NMEA0183 limit, so it is split into two fragments of at most 60 payload characters:
+
+```
+!AIVDM,2,1,<seq>,A,<payload part 1>,0*XX\r\n
+!AIVDM,2,2,<seq>,A,<payload part 2>,2*XX\r\n
+```
+
+- `<seq>` is the sequential message id, shared by both fragments and cycling 0-9 per broadcaster (it advances only when the message was sent)
+- Fill bits are carried on the last fragment only
+- Both fragments are sent back to back, one datagram each, under a single rate-limit check, so the second is not dropped by the throttle the first one armed
 
 Rate-limit topic: `ais_a_static_<mmsi>`
 
@@ -274,11 +300,11 @@ Rate-limit topic: `ais_b_static_b_<mmsi>`
 
 ### Rate Limiting
 
-Each topic has an independent 1-second rate limit. A message is sent only if at least 900 ms have elapsed since the last send on that topic. The rate-limiter map is bounded: entries older than 5 minutes are purged when the map exceeds 500 entries (primarily caused by many distinct AIS MMSIs).
+Each topic has an independent 1-second rate limit. A message is sent only if at least 900 ms have elapsed since the last send on that topic; messages inside the window are dropped, not queued. The rate-limiter map is bounded: entries older than 5 minutes are purged when the map exceeds 500 entries (primarily caused by many distinct AIS MMSIs).
 
 ### Error Handling
 
-- **Socket creation failure**: returns `Err(String)` from `new()` when enabled
+- **Socket creation failure**: `new()` returns `AppError::Io` when enabled; `main` logs the error, disables UDP output, and keeps running
 - **Lock failure**: logged as warning (first 10 occurrences), message skipped
 - **Send failure**: logged as warning (first 10 occurrences), counted in `error_count`
 
@@ -293,7 +319,7 @@ pub fn stats(&self) -> (u64, u64)  // (message_count, error_count)
 ### Python
 
 ```python
-import socket, json
+import socket
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.bind(('', 10110))
@@ -315,7 +341,7 @@ socat UDP-RECV:10110 -
 
 ### Unit Tests (`src/udp_broadcaster.rs`)
 
-Covers: NMEA0183 checksum, position formatting, RMC/GGA state machine, MWV/HDT/HDM/ROT/VHW/DPT/XDR formatters, AIS bit-writer, AIS raw-to-AIS unit conversions, AIS VDM sentence structure and checksum.
+Covers: NMEA0183 checksum, position formatting, RMC/GGA state machine (including SOG precision and GGA altitude), MWV/HDT/HDM/ROT/VHW/DPT/XDR formatters, AIS bit-writer, AIS raw-to-AIS unit conversions, AIS VDM sentence structure and checksum, type 5 two-fragment split, and delivery of every fragment over a real loopback UDP socket.
 
 ### Manual Testing
 
@@ -333,7 +359,7 @@ nc -u -l 10110
 
 | Symptom | Likely cause |
 |---------|--------------|
-| No sentences received | `enabled` is false, wrong port, firewall blocking UDP 10110 |
-| Sentences arrive ~every 2 s instead of 1 s | Expected — 900 ms guard prevents double-sends within the same second |
+| No sentences received | `udp.enabled` is false, the dashboard's UDP Broadcasting toggle is off, wrong port, or a firewall blocking UDP 10110 |
+| Sentences arrive ~every 2 s instead of 1 s | The 900 ms minimum gap tolerates up to 100 ms of jitter on a 1 Hz source; a source that is slower or more jittery than that gets every other message dropped. Check the source rate on the bus explorer page |
 | AIS sentences for many targets consume high memory | Map auto-cleans after 500 entries; not a leak |
 | Socket bind error at startup | Port already in use, or `bind_address` interface not present |

@@ -41,6 +41,8 @@ pub struct UdpBroadcaster {
     message_count: u64,
     rate_limiter: HashMap<String, Instant>,
     rmc_state: RmcState,
+    /// Sequential message id (0-9) for multi-fragment !AIVDM sentences
+    ais_seq_id: u8,
 }
 
 impl UdpBroadcaster {
@@ -88,6 +90,7 @@ impl UdpBroadcaster {
             message_count: 0,
             rate_limiter: HashMap::new(),
             rmc_state: RmcState::default(),
+            ais_seq_id: 0,
         })
     }
 
@@ -108,8 +111,16 @@ impl UdpBroadcaster {
 
     /// Send an NMEA0183 sentence if rate limit permits
     fn maybe_send(&mut self, topic: &str, sentence: &str) {
+        self.maybe_send_all(topic, &[sentence]);
+    }
+
+    /// Send all sentences of one message (e.g. the fragments of a multi-part !AIVDM)
+    /// under a single rate-limit check, one UDP datagram each, so later fragments
+    /// are not dropped by the throttle the first one just armed.
+    /// Returns true when at least one sentence was sent.
+    fn maybe_send_all<S: AsRef<str>>(&mut self, topic: &str, sentences: &[S]) -> bool {
         if !self.enabled {
-            return;
+            return false;
         }
 
         let now = Instant::now();
@@ -126,14 +137,14 @@ impl UdpBroadcaster {
             if now.duration_since(last).as_millis() < 900
             /* account for some wiggle room, otherwise we end up with 2s period instead of 1s */
             {
-                return;
+                return false;
             }
         }
 
         let socket_guard = match self.socket.lock() {
             Ok(guard) => {
                 if guard.is_none() {
-                    return;
+                    return false;
                 }
                 guard
             }
@@ -142,30 +153,37 @@ impl UdpBroadcaster {
                     warn!("Failed to acquire UDP socket lock: {}", e);
                 }
                 self.error_count += 1;
-                return;
+                return false;
             }
         };
 
+        let mut sent_any = false;
         if let Some(ref socket) = *socket_guard {
-            match socket.send_to(sentence.as_bytes(), &self.destination) {
-                Ok(_) => {
-                    self.message_count += 1;
-                    self.rate_limiter.insert(topic.to_string(), now);
-                    if self.message_count.is_multiple_of(1000) {
-                        debug!(
-                            "Broadcasted {} NMEA0183 messages via UDP",
-                            self.message_count
-                        );
+            for sentence in sentences {
+                match socket.send_to(sentence.as_ref().as_bytes(), &self.destination) {
+                    Ok(_) => {
+                        sent_any = true;
+                        self.message_count += 1;
+                        if self.message_count.is_multiple_of(1000) {
+                            debug!(
+                                "Broadcasted {} NMEA0183 messages via UDP",
+                                self.message_count
+                            );
+                        }
                     }
-                }
-                Err(e) => {
-                    if self.error_count < 10 {
-                        warn!("Failed to send UDP packet: {}", e);
+                    Err(e) => {
+                        if self.error_count < 10 {
+                            warn!("Failed to send UDP packet: {}", e);
+                        }
+                        self.error_count += 1;
                     }
-                    self.error_count += 1;
                 }
             }
         }
+        if sent_any {
+            self.rate_limiter.insert(topic.to_string(), now);
+        }
+        sent_any
     }
 
     /// Remove rate limiter entries older than 5 minutes to prevent unbounded growth
@@ -282,9 +300,9 @@ fn format_rmc(state: &RmcState) -> Option<String> {
     let lon_str = format_longitude(lon);
     let date_str = format_n2k_date(date_n2k).ok()?;
 
-    // $IIRMC,HHMMSS.ss,A,DDMM.mmmm,N,DDDMM.mmmm,W,SOG,COG,T,,,DDMMYY
+    // $IIRMC,HHMMSS,A,DDMM.mmmm,N,DDDMM.mmmm,E,SOG,COG,DDMMYY
     let sentence_body = format!(
-        "IIRMC,{},A,{},{},{},{},{},{},{}",
+        "IIRMC,{},A,{},{},{},{},{:.1},{},{}",
         time_str,
         lat_str,
         lat_direction(lat),
@@ -310,10 +328,14 @@ fn format_gga(state: &RmcState) -> Option<String> {
     let time_str = format_n2k_time(time_n2k);
     let lat_str = format_latitude(lat);
     let lon_str = format_longitude(lon);
+    // Empty field when the GNSS does not report altitude
+    let altitude_str = state
+        .altitude_m
+        .map_or_else(String::new, |altitude| format!("{:.1}", altitude));
 
-    // $IIGGA,HHMMSS.ss,DDMM.mmmm,N,DDDMM.mmmm,E,fix_quality,num_sats,hdop,altitude,M,0.0,M,,*checksum
+    // $IIGGA,HHMMSS,DDMM.mmmm,N,DDDMM.mmmm,E,fix_quality,num_sats,hdop,altitude,M,0.0,M,,*checksum
     let sentence_body = format!(
-        "IIGGA,{},{},{},{},{},{},{},{:.1},{:.1},M,0.0,M,,",
+        "IIGGA,{},{},{},{},{},{},{},{:.1},{},M,0.0,M,,",
         time_str,
         lat_str,
         lat_direction(lat),
@@ -322,7 +344,7 @@ fn format_gga(state: &RmcState) -> Option<String> {
         fix_quality,
         num_sats,
         hdop,
-        0.0
+        altitude_str
     );
     let checksum = nmea0183_checksum(&sentence_body);
     Some(format!("${}*{}\r\n", sentence_body, checksum))
@@ -457,19 +479,6 @@ fn format_dpt(depth_m: f64, offset_m: Option<f64>) -> Option<String> {
     Some(format!("${}*{}\r\n", sentence_body, checksum))
 }
 
-/// Format DBT sentence (Water Depth)
-#[allow(dead_code)]
-fn format_dbt(depth_m: f64) -> Option<String> {
-    let sentence_body = format!(
-        "IIDBT,{:.1},f,{:.1},M,{:.1},F",
-        depth_m * 3.28084,
-        depth_m,
-        depth_m * 0.546807
-    );
-    let checksum = nmea0183_checksum(&sentence_body);
-    Some(format!("${}*{}\r\n", sentence_body, checksum))
-}
-
 /// Format XDR transducer sentence for temperature
 fn format_xdr_temperature(instance: u8, source: u8, kelvin: f64) -> Option<String> {
     let celsius = kelvin - 273.15;
@@ -571,6 +580,36 @@ fn wrap_ais_vdm(payload: &str, fill_bits: u8) -> String {
     let body = format!("AIVDM,1,1,,A,{},{}", payload, fill_bits);
     let checksum = nmea0183_checksum(&body);
     format!("!{}*{}\r\n", body, checksum)
+}
+
+/// Largest payload per !AIVDM fragment: keeps a multi-fragment sentence
+/// ("!AIVDM,2,1,9,A,<payload>,0*hh\r\n") within the 82-char NMEA0183 limit.
+const AIS_MAX_FRAGMENT_PAYLOAD: usize = 60;
+
+/// Wrap an AIS payload in as many !AIVDM fragments as needed.
+/// Payloads that fit one fragment get the single-fragment form (empty sequence id);
+/// longer ones are split, share `seq_id` (0-9), and carry the fill bits on the last fragment only.
+fn wrap_ais_vdm_fragments(payload: &str, fill_bits: u8, seq_id: u8) -> Vec<String> {
+    if payload.len() <= AIS_MAX_FRAGMENT_PAYLOAD {
+        return vec![wrap_ais_vdm(payload, fill_bits)];
+    }
+    // The armoured payload is ASCII, so byte chunks are character chunks
+    let chunks: Vec<&str> = payload
+        .as_bytes()
+        .chunks(AIS_MAX_FRAGMENT_PAYLOAD)
+        .map(|chunk| std::str::from_utf8(chunk).expect("AIS payload is ASCII"))
+        .collect();
+    let count = chunks.len();
+    chunks
+        .iter()
+        .enumerate()
+        .map(|(i, chunk)| {
+            let fill = if i + 1 == count { fill_bits } else { 0 };
+            let body = format!("AIVDM,{},{},{},A,{},{}", count, i + 1, seq_id % 10, chunk, fill);
+            let checksum = nmea0183_checksum(&body);
+            format!("!{}*{}\r\n", body, checksum)
+        })
+        .collect()
 }
 
 // The converters below take the decoder's readings, which are `None` for N2K "not available",
@@ -686,8 +725,9 @@ fn ais_eta_fields(eta: Option<&N2kDateTime>) -> (u8, u8, u8, u8) {
     }
 }
 
-/// Format !AIVDM sentence for AIS Type 5 (Class A static & voyage data)
-fn format_vdm_class_a_static(msg: &AisClassAStaticData) -> String {
+/// Format !AIVDM sentences for AIS Type 5 (Class A static & voyage data).
+/// The 424-bit payload does not fit one sentence, so it is split into two fragments sharing `seq_id`.
+fn format_vdm_class_a_static(msg: &AisClassAStaticData, seq_id: u8) -> Vec<String> {
     let (eta_month, eta_day, eta_hour, eta_minute) = ais_eta_fields(msg.eta_date_time.as_ref());
 
     let to_bow = ((msg.position_ref_bow as f64 * 0.1).round() as u16).min(511);
@@ -728,7 +768,7 @@ fn format_vdm_class_a_static(msg: &AisClassAStaticData) -> String {
     bw.write_u(!msg.dte as u64, 1); // AIS DTE: 0=available, 1=not available
     bw.write_u(0, 1); // spare
     let (payload, fill) = bw.to_payload();
-    wrap_ais_vdm(&payload, fill)
+    wrap_ais_vdm_fragments(&payload, fill, seq_id)
 }
 
 /// Format !AIVDM sentence for AIS Type 24 Part A (Class B static, vessel name)
@@ -931,8 +971,10 @@ impl MessageHandler for UdpBroadcaster {
             // AIS Class A Static & Voyage Data (PGN 129794) - Type 5
             N2kMessage::AisClassAStaticData(msg) => {
                 let topic = format!("ais_a_static_{}", msg.mmsi);
-                let sentence = format_vdm_class_a_static(msg);
-                self.maybe_send(&topic, &sentence);
+                let fragments = format_vdm_class_a_static(msg, self.ais_seq_id);
+                if self.maybe_send_all(&topic, &fragments) {
+                    self.ais_seq_id = (self.ais_seq_id + 1) % 10;
+                }
             }
 
             // AIS Class B Static Data Part A (PGN 129809) - Type 24A
@@ -1032,7 +1074,7 @@ mod tests {
             ..Default::default()
         };
         let rmc = format_rmc(&state).expect("RMC should format without COG");
-        assert!(rmc.contains(",0,,"), "expected empty COG field: {}", rmc);
+        assert!(rmc.contains(",0.0,,"), "expected empty COG field: {}", rmc);
     }
 
     #[test]
@@ -1371,6 +1413,152 @@ mod tests {
             "unexpected prefix: {}",
             sentence
         );
+    }
+
+    // ---- Fixes: GGA altitude, RMC SOG precision, multi-fragment AIS type 5 ----
+
+    fn split_fields(sentence: &str) -> Vec<String> {
+        let body_end = sentence.find('*').expect("sentence has a checksum");
+        sentence[1..body_end].split(',').map(str::to_string).collect()
+    }
+
+    fn assert_valid_checksum(sentence: &str) {
+        let body_end = sentence.find('*').expect("sentence has a checksum");
+        let expected = nmea0183_checksum(&sentence[1..body_end]);
+        assert_eq!(&sentence[body_end + 1..body_end + 3], expected, "bad checksum: {}", sentence);
+    }
+
+    fn gga_state(altitude_m: Option<f64>) -> RmcState {
+        RmcState {
+            latitude: Some(52.373126),
+            longitude: Some(13.403818),
+            n2k_time_secs: Some(43200.0),
+            altitude_m,
+            fix_quality: Some(1),
+            num_svs: Some(12),
+            hdop: Some(1.5),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_format_gga_reports_altitude() {
+        let gga = format_gga(&gga_state(Some(12.34))).expect("GGA should format");
+        let fields = split_fields(&gga);
+        // IIGGA,time,lat,N,lon,E,fix,sats,hdop,ALTITUDE,M,geoid,M,,
+        assert_eq!(fields[9], "12.3", "altitude field: {}", gga);
+        assert_eq!(fields[10], "M");
+    }
+
+    #[test]
+    fn test_format_gga_empty_altitude_when_unavailable() {
+        let gga = format_gga(&gga_state(None)).expect("GGA should format without altitude");
+        let fields = split_fields(&gga);
+        assert_eq!(fields[9], "", "altitude field should be empty: {}", gga);
+    }
+
+    #[test]
+    fn test_format_rmc_sog_one_decimal() {
+        let state = RmcState {
+            latitude: Some(52.373126),
+            longitude: Some(13.403818),
+            // 2.572 m/s converted to knots: not exactly representable
+            sog_knots: Some(2.572 * 1.94384),
+            cog_true_deg: Some(45.0),
+            n2k_date: Some(19254),
+            n2k_time_secs: Some(43200.0),
+            ..Default::default()
+        };
+        let rmc = format_rmc(&state).expect("RMC should format");
+        let fields = split_fields(&rmc);
+        // IIRMC,time,A,lat,N,lon,E,SOG,COG,date
+        assert_eq!(fields[7], "5.0", "SOG field: {}", rmc);
+    }
+
+    fn class_a_static() -> AisClassAStaticData {
+        AisClassAStaticData {
+            pgn: 129794,
+            message_id: 5,
+            repeat_indicator: 0,
+            mmsi: 247123456,
+            imo_number: 9_123_456,
+            callsign: "IABC".to_string(),
+            name: "TEST VESSEL".to_string(),
+            type_of_ship: 36,
+            length_raw: 120,
+            beam_raw: 40,
+            position_ref_starboard: 20,
+            position_ref_bow: 60,
+            eta_date: 0,
+            eta_time: 0,
+            draft_raw: 180,
+            destination: "PORTO".to_string(),
+            ais_version: 0,
+            gnss_type: 1,
+            dte: true,
+            eta_date_time: None,
+            class: "A".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_format_vdm_class_a_static_splits_into_two_fragments() {
+        let fragments = format_vdm_class_a_static(&class_a_static(), 3);
+        assert_eq!(fragments.len(), 2, "type 5 must be sent as 2 fragments: {:?}", fragments);
+
+        let mut payload = String::new();
+        for (i, fragment) in fragments.iter().enumerate() {
+            assert!(
+                fragment.len() <= 82,
+                "fragment exceeds the 82-char NMEA0183 limit ({}): {}",
+                fragment.len(),
+                fragment
+            );
+            assert!(fragment.ends_with("\r\n"));
+            assert_valid_checksum(fragment);
+            let fields = split_fields(fragment);
+            assert_eq!(fields[0], "AIVDM");
+            assert_eq!(fields[1], "2", "fragment count");
+            assert_eq!(fields[2], (i + 1).to_string(), "fragment number");
+            assert_eq!(fields[3], "3", "sequential message id");
+            assert_eq!(fields[4], "A");
+            // fill bits only on the last fragment
+            let expected_fill = if i == 0 { "0" } else { "2" };
+            assert_eq!(fields[6], expected_fill, "fill bits");
+            payload.push_str(&fields[5]);
+        }
+        // 424 bits -> 71 six-bit characters
+        assert_eq!(payload.len(), 71, "reassembled payload length");
+    }
+
+    #[test]
+    fn test_class_a_static_sends_every_fragment() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let destination = receiver.local_addr().unwrap().to_string();
+        let mut broadcaster =
+            UdpBroadcaster::new(destination, "127.0.0.1:0".to_string(), true).unwrap();
+
+        let frame = N2kFrame {
+            identifier: nmea2k::Identifier::from_can_id(
+                nmea2k::ExtendedId::new(0).expect("valid CAN id"),
+            ),
+            message: N2kMessage::AisClassAStaticData(class_a_static()),
+            is_fast_packet: false,
+            data: vec![],
+        };
+        broadcaster.handle_message(&frame, Instant::now());
+
+        let mut buf = [0u8; 256];
+        let mut received = Vec::new();
+        for _ in 0..2 {
+            let n = receiver.recv(&mut buf).expect("expected a datagram per fragment");
+            received.push(String::from_utf8_lossy(&buf[..n]).to_string());
+        }
+        assert!(received[0].starts_with("!AIVDM,2,1,"), "first: {}", received[0]);
+        assert!(received[1].starts_with("!AIVDM,2,2,"), "second: {}", received[1]);
     }
 
     #[test]
