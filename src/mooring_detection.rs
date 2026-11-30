@@ -36,13 +36,14 @@ impl MooringDetectionQueue {
             self.samples_below_threshold += 1;
         }
         self.samples_total += 1;
-        self.cleanup_old_samples();
+        self.cleanup_old_samples(timestamp);
     }
 
-    fn cleanup_old_samples(&mut self) {
-        let now = Instant::now();
+    /// Drops samples older than the window, measured from `now`: the timestamp of the sample
+    /// just added, so the window holds for simulated time too.
+    fn cleanup_old_samples(&mut self, now: Instant) {
         while let Some(front) = self.samples.front() {
-            if now.duration_since(front.timestamp) > self.max_duration {
+            if now.saturating_duration_since(front.timestamp) > self.max_duration {
                 let old_sample = self.samples.pop_front().unwrap();
                 if old_sample.value.abs() < self.vmg_threshold_knots {
                     self.samples_below_threshold -= 1;
@@ -259,6 +260,16 @@ mod tests {
         // Only recent samples should remain (plus the new one)
         assert_eq!(queue.samples_total, 3); // 0.1, 1.5, 0.4
         assert_eq!(queue.samples_below_threshold, 2); // 0.1, 0.4
+    }
+
+    #[test]
+    fn test_window_follows_sample_timestamps() {
+        let mut queue = MooringDetectionQueue::new(Duration::from_secs(180), 0.85, 0.25);
+        let base = Instant::now();
+        queue.add_sample(1.0, base);
+        queue.add_sample(0.1, base + Duration::from_secs(200));
+        assert_eq!(queue.samples_total, 1);
+        assert_eq!(queue.samples_below_threshold, 1);
     }
 
     #[test]

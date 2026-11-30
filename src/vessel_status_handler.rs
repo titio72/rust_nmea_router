@@ -383,4 +383,37 @@ mod tests {
         state.reset_last_persisted_status();
         assert!(state.last_persisted_status.is_none());
     }
+
+    #[test]
+    #[ignore]
+    fn test_departure_batch_is_accounted_correctly() {
+        use crate::vessel_monitor::{sim::drive, VesselMonitor};
+        use std::time::{Duration, Instant};
+
+        let db = crate::db::test_helpers::setup_db();
+        let mut handler = VesselStatusHandler::new();
+        let mut monitor = VesselMonitor::new(Duration::from_secs(10), Duration::from_secs(600));
+        let base = Instant::now();
+        let mut largest = 0;
+        let mut slowest = Duration::ZERO;
+        for (_, reports) in drive(&mut monitor, base, 0..1020, 900, 3.0) {
+            let started = Instant::now();
+            for report in &reports {
+                assert!(handler.handle_vessel_status(&db, report).unwrap());
+            }
+            largest = largest.max(reports.len());
+            slowest = slowest.max(started.elapsed());
+        }
+        let trip = db.get_last_trip().unwrap().unwrap();
+        println!(
+            "moored {} ms, sailing {} ms, largest batch {largest}, slowest {slowest:?}",
+            trip.total_time_moored, trip.total_time_sailing
+        );
+        assert!(largest > 1, "no backfilled batch");
+        // Left at 900 s, closing report ~909 s, last report ~1019 s.
+        assert!(trip.total_time_moored >= 890_000, "moored {}", trip.total_time_moored);
+        let sailing = trip.total_time_sailing;
+        assert!((95_000..=120_000).contains(&sailing), "sailing {sailing}");
+        assert!(slowest < Duration::from_secs(2), "burst took {slowest:?}");
+    }
 }

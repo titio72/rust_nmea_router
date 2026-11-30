@@ -66,7 +66,7 @@ pub fn dirty_instant_to_systemtime(instant: Instant) -> SystemTime {
         let duration_ahead = instant.duration_since(now_instant);
         now_systemtime
             .checked_add(duration_ahead)
-            .unwrap_or(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::MAX))
+            .unwrap_or(now_systemtime)
     }
 }
 
@@ -322,6 +322,15 @@ impl TimedQueue<f64> {
         let sum: f64 = recent_values.iter().copied().sum();
         let count = recent_values.len() as f64;
         Some(sum / count)
+    }
+
+    /// Values in the half-open time range `(from, to]`, oldest first.
+    pub fn values_between(&self, from: Instant, to: Instant) -> Vec<f64> {
+        self.samples
+            .iter()
+            .filter(|s| s.timestamp > from && s.timestamp <= to)
+            .map(|s| s.value)
+            .collect()
     }
 
     pub fn get_latest_sample(&self) -> Option<&Sample<f64>> {
@@ -848,5 +857,25 @@ mod tests {
         assert_eq!(point_of_sail_from_twa(120.0), PointOfSail::Running);
         assert_eq!(point_of_sail_from_twa(180.0), PointOfSail::Running);
         assert_eq!(point_of_sail_from_twa(185.0), PointOfSail::Running); // folds to 175
+    }
+
+    #[test]
+    fn test_values_between_is_half_open() {
+        let base = Instant::now();
+        let mut queue: TimedQueue<f64> = TimedQueue::new(Duration::from_secs(600));
+        for i in 0..4u64 {
+            queue.add_sample(i as f64, base + Duration::from_secs(i));
+        }
+        let values =
+            queue.values_between(base + Duration::from_secs(1), base + Duration::from_secs(3));
+        assert_eq!(values, vec![2.0, 3.0]);
+    }
+
+    #[test]
+    fn test_dirty_instant_to_systemtime_accepts_future_instant() {
+        let ahead = Duration::from_secs(60);
+        let converted = dirty_instant_to_systemtime(Instant::now() + ahead);
+        let delta = converted.duration_since(SystemTime::now()).unwrap();
+        assert!(delta > ahead - Duration::from_secs(1) && delta <= ahead);
     }
 }

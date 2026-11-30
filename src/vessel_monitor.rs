@@ -5,8 +5,8 @@
 // See: AGENTS.md for conventions and calculation methods (Haversine, angle averaging, etc.)
 //
 use crate::mooring_detection::MooringDetectionQueue;
-use crate::position_utils::{Position, PositionQueue};
-use crate::utilities::{calculate_true_wind, EngineStatus, TimedQueue};
+use crate::position_utils::{Position, PositionQueue, PositionSample};
+use crate::utilities::{average_angle, calculate_true_wind, EngineStatus, TimedQueue};
 use nmea2k::pgns::{CogSogRapidUpdate, HeadingReference, PositionRapidUpdate};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,11 @@ const MAX_VALID_SOG_KN: f64 = 25.0; // 25 knots (noise filter)
 const MAX_POSITION_DEVIATION_METERS: f64 = 100.0; // Maximum distance from median (noise filter)
 const MIN_SAMPLES_FOR_VALIDATION: usize = 10; // Minimum samples required for validation
 const TIME_WINDOW_POSITION_NOISE_FILTER: Duration = Duration::from_secs(10); // 10 seconds
+// Departure backfill: recording the path travelled while the departure was being detected
+const DEPARTURE_RADIUS_METERS: f64 = 15.0; // Within this of the resting position = not left yet
+const MAX_BACKFILL_LOOKBACK: Duration = Duration::from_secs(300);
+const MIN_REST_BEFORE_BACKFILL: Duration = MOORING_DETECTION_WINDOW;
+const MAX_POSITION_GAP: Duration = Duration::from_secs(30); // A longer gap voids the rest period
 
 #[derive(Debug, Clone)]
 pub struct VesselStatus {
@@ -110,6 +115,10 @@ pub struct VesselMonitor {
     status_report_ready: bool,
     first_report: bool,
     mooring_status: Option<bool>, // None = unknown, Some(true) = moored, Some(false) = underway
+    rest_since: Option<Instant>,  // Start of the current uninterrupted moored period
+    history_since: Option<Instant>, // First position after startup or the last position gap
+    departure_pending: bool,      // The boat left after a real rest and has not been backfilled
+    last_report_at: Option<Instant>, // Timestamp of the last generated report
 }
 
 impl VesselMonitor {
@@ -145,6 +154,10 @@ impl VesselMonitor {
             status_report_ready: false,
             first_report: true,
             mooring_status: None,
+            rest_since: None,
+            history_since: None,
+            departure_pending: false,
+            last_report_at: None,
         }
     }
 
@@ -170,10 +183,43 @@ impl VesselMonitor {
             }
         }
 
+        let after_gap = self
+            .positions
+            .get_latest_position_timestamp()
+            .is_some_and(|last| timestamp.saturating_duration_since(last) > MAX_POSITION_GAP);
+
         self.positions.add_sample(position, timestamp);
 
-        if self.should_generate_event(timestamp) {
+        let moored = self.is_moored(timestamp);
+        if after_gap || self.history_since.is_none() {
+            self.history_since = Some(timestamp);
+            self.rest_since = None;
+            self.departure_pending = false;
+        }
+        self.update_departure_state(moored, timestamp);
+
+        if self.should_generate_event(timestamp, moored) {
             self.status_report_ready = true;
+        }
+    }
+
+    /// Latches `departure_pending` when the boat stops being moored after a rest long enough
+    /// to be genuine (not startup noise or a brief flicker).
+    ///
+    /// A rest only starts counting once the uninterrupted position history covers the whole
+    /// reference window: before that, the reference is the median of a short track, so a boat
+    /// moving slowly since a restart or a GPS dropout reads as moored without having stopped.
+    fn update_departure_state(&mut self, moored: bool, now: Instant) {
+        let history_complete = self.history_since.is_some_and(|since| {
+            now.saturating_duration_since(since) >= MOORING_POSITION_REFERENCE_WINDOW
+        });
+        if moored {
+            if history_complete {
+                self.rest_since.get_or_insert(now);
+            }
+            self.departure_pending = false;
+        } else if let Some(since) = self.rest_since.take() {
+            self.departure_pending = now.saturating_duration_since(since) >= MIN_REST_BEFORE_BACKFILL;
         }
     }
 
@@ -310,8 +356,8 @@ impl VesselMonitor {
     }
 
     /// Check if it's time to generate a status event
-    fn should_generate_event(&self, now: Instant) -> bool {
-        let period = if !self.is_moored(now) || self.first_report {
+    fn should_generate_event(&self, now: Instant, moored: bool) -> bool {
+        let period = if !moored || self.first_report {
             // in case we are moored, but it's the first report, use the regular reporting period so we have a status asap
             self.status_report_period
         } else {
@@ -338,8 +384,110 @@ impl VesselMonitor {
             )
     }
 
-    /// Generate a vessel status event
-    pub fn generate_status(&mut self, now: Instant) -> Option<VesselStatus> {
+    /// The reports due at `now`, oldest first: empty if none is due, otherwise the current
+    /// status, preceded by the backfilled departure path when the boat has just left.
+    pub fn generate_reports(&mut self, now: Instant) -> Vec<VesselStatus> {
+        if !self.status_report_ready {
+            return Vec::new();
+        }
+
+        // The window slides with `now`, so the departure can show here before any position
+        // message has latched it (Auto On asks on whichever message detected it).
+        let moored = self.is_moored(now);
+        self.update_departure_state(moored, now);
+
+        // Built before the current status, which moves `last_report_at` forward.
+        let mut reports = if self.departure_pending && !moored {
+            self.departure_pending = false;
+            self.departure_backfill(now)
+        } else {
+            Vec::new()
+        };
+        reports.extend(self.generate_status(now));
+        reports
+    }
+
+    /// Reports for the stretch between leaving the mooring and `now`: a closing moored report
+    /// at the departure instant, then one underway report per reporting period.
+    fn departure_backfill(&self, now: Instant) -> Vec<VesselStatus> {
+        let lookback_start = now.checked_sub(MAX_BACKFILL_LOOKBACK);
+        let Some(from) = lookback_start
+            .max(self.last_report_at)
+            .or_else(|| self.positions.get_earliest_position_timestamp())
+        else {
+            return Vec::new();
+        };
+        let (_, Some(resting)) = self.positions.get_rolling_median_position(
+            MOORING_POSITION_REFERENCE_WINDOW,
+            MIN_SAMPLES_FOR_VALIDATION,
+            now,
+        ) else {
+            return Vec::new();
+        };
+        let Some((departure, at_rest)) =
+            self.positions
+                .departure_sample(from, now, resting, DEPARTURE_RADIUS_METERS)
+        else {
+            return Vec::new();
+        };
+
+        let mut closing = self.status_for_interval(from, departure, true);
+        if at_rest {
+            closing.median_position = Some(resting);
+        }
+        let mut reports = vec![closing];
+
+        // Stop half a period short of `now`, which the current status covers.
+        let mut previous = departure.timestamp;
+        let mut boundary = previous + self.status_report_period;
+        while boundary + self.status_report_period / 2 <= now {
+            if let Some(&sample) = self
+                .positions
+                .samples_between(previous, boundary)
+                .next_back()
+            {
+                reports.push(self.status_for_interval(previous, sample, false));
+                previous = sample.timestamp;
+            }
+            boundary += self.status_report_period;
+        }
+        reports
+    }
+
+    /// A status for the past interval `(from, to.timestamp]`, ending at position `to`.
+    /// The engine status is the current one: no history of it is kept.
+    fn status_for_interval(&self, from: Instant, to: PositionSample, is_moored: bool) -> VesselStatus {
+        let until = to.timestamp;
+        let mean = |values: Vec<f64>| {
+            (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+        };
+        let angle_mean = |values: Vec<f64>| (!values.is_empty()).then(|| average_angle(&values));
+        let max = |values: Vec<f64>| values.into_iter().reduce(f64::max);
+
+        VesselStatus {
+            current_position: to.position,
+            median_position: None,
+            number_of_samples: self.positions.samples_between(from, until).count(),
+            max_speed_kn: max(self.speeds.values_between(from, until)).unwrap_or(0.0),
+            is_moored,
+            engine_on: self.engine_on,
+            wind_speed_kn: mean(self.wind_speeds.values_between(from, until)),
+            max_wind_speed_kn: max(self.wind_speeds.values_between(from, until)),
+            wind_speed_variance: None,
+            wind_angle_deg: angle_mean(self.wind_angles.values_between(from, until)),
+            wind_angle_variance: None,
+            apparent_wind_speed_kn: mean(self.apparent_wind_speeds.values_between(from, until)),
+            apparent_wind_angle_deg: angle_mean(
+                self.apparent_wind_angles.values_between(from, until),
+            ),
+            average_heading_deg: angle_mean(self.headings.values_between(from, until)),
+            timestamp: until,
+            period: until.saturating_duration_since(from),
+        }
+    }
+
+    /// Generate the status event for the current reporting period
+    fn generate_status(&mut self, now: Instant) -> Option<VesselStatus> {
         if !self.status_report_ready {
             return None;
         }
@@ -382,6 +530,7 @@ impl VesselMonitor {
         let timestamp = self.positions.get_latest_position_timestamp().unwrap();
 
         self.first_report = false;
+        self.last_report_at = Some(timestamp);
 
         Some(VesselStatus {
             current_position,
@@ -981,5 +1130,252 @@ mod tests {
 
         let status = monitor.generate_status(status_time);
         assert!(status.is_some());
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod sim {
+    use super::*;
+
+    pub(crate) const BERTH: Position = Position {
+        latitude: 45.0,
+        longitude: 10.0,
+    };
+
+    pub(crate) fn feed_sog(monitor: &mut VesselMonitor, sog_kn: f64, t: Instant) {
+        let mut data = [0u8; 8];
+        data[4..6].copy_from_slice(&((sog_kn * 0.514444 * 100.0) as u16).to_le_bytes());
+        monitor.process_cog_sog(&CogSogRapidUpdate::from_bytes(&data).unwrap(), t);
+    }
+
+    /// Feeds one position `north_m` meters north of `BERTH`.
+    pub(crate) fn feed_position(monitor: &mut VesselMonitor, north_m: f64, t: Instant) {
+        monitor.process_position(
+            &PositionRapidUpdate {
+                pgn: 129025,
+                latitude: BERTH.latitude + north_m / 111_320.0,
+                longitude: BERTH.longitude,
+            },
+            t,
+        );
+    }
+
+    /// Feeds one COG/SOG then one position per second: the boat rests at `BERTH` until
+    /// `depart_s`, then moves north at `speed_kn`. Calls `generate_reports` after each
+    /// second and returns the non-empty batches as (second, reports).
+    pub(crate) fn drive(
+        monitor: &mut VesselMonitor,
+        base: Instant,
+        secs: std::ops::Range<u64>,
+        depart_s: u64,
+        speed_kn: f64,
+    ) -> Vec<(u64, Vec<VesselStatus>)> {
+        let mut batches = Vec::new();
+        for s in secs {
+            let t = base + Duration::from_secs(s);
+            let sog_kn = if s > depart_s { speed_kn } else { 0.0 };
+            let north_m = s.saturating_sub(depart_s) as f64 * speed_kn * 0.514444;
+            feed_sog(monitor, sog_kn, t);
+            feed_position(monitor, north_m, t);
+            let reports = monitor.generate_reports(t);
+            if !reports.is_empty() {
+                batches.push((s, reports));
+            }
+        }
+        batches
+    }
+}
+
+#[cfg(test)]
+mod departure_tests {
+    use super::sim::{drive, feed_position, feed_sog, BERTH};
+    use super::*;
+
+    type Batches = Vec<(u64, Vec<VesselStatus>)>;
+
+    fn setup() -> (VesselMonitor, Instant) {
+        let monitor = VesselMonitor::new(Duration::from_secs(10), Duration::from_secs(600));
+        (monitor, Instant::now())
+    }
+
+    fn secs(report: &VesselStatus, base: Instant) -> u64 {
+        report.timestamp.duration_since(base).as_secs()
+    }
+
+    fn meters(report: &VesselStatus) -> f64 {
+        report.get_effective_position().distance_to_nm(&BERTH) * 1852.0
+    }
+
+    fn flatten(batches: &Batches) -> Vec<&VesselStatus> {
+        batches.iter().flat_map(|(_, r)| r).collect()
+    }
+
+    fn assert_departure_recorded(speed_kn: f64, run_to: u64) {
+        let (mut monitor, base) = setup();
+        let batches = drive(&mut monitor, base, 0..run_to, 900, speed_kn);
+        let all = flatten(&batches);
+        assert!(all.windows(2).all(|w| w[0].timestamp < w[1].timestamp));
+
+        let closing = all.iter().filter(|r| r.is_moored).last().unwrap();
+        assert!(secs(closing, base) >= 900, "closing at {}", secs(closing, base));
+        assert!(meters(closing) < 5.0, "closing {} m", meters(closing));
+
+        let underway: Vec<_> = all.iter().filter(|r| !r.is_moored).collect();
+        assert!(meters(underway[0]) <= 35.0, "first at {} m", meters(underway[0]));
+        assert!(underway
+            .windows(2)
+            .all(|w| secs(w[1], base) - secs(w[0], base) <= 15));
+        assert!(underway.iter().all(|r| r.is_valid()));
+        assert!((underway[0].max_speed_kn - speed_kn).abs() < 0.1);
+    }
+
+    #[test]
+    fn departure_is_backfilled_from_berth() {
+        assert_departure_recorded(3.0, 1020)
+    }
+
+    #[test]
+    fn slow_departure_is_backfilled() {
+        assert_departure_recorded(1.0, 1100)
+    }
+
+    #[test]
+    fn backfill_never_reaches_further_than_300s() {
+        let (mut monitor, base) = setup();
+        let batches = drive(&mut monitor, base, 0..1600, 900, 0.4);
+        for (s, reports) in &batches {
+            // The current report is last; everything before it was backfilled.
+            assert!(reports.iter().all(|r| secs(r, base) + 300 >= *s));
+        }
+        assert!(batches.iter().any(|(_, r)| r.len() > 1));
+    }
+
+    #[test]
+    fn reports_stay_after_a_moored_report_written_mid_departure() {
+        // Moored reports fall at 10, 610, 1210 s; the boat leaves at 1190 s.
+        let (mut monitor, base) = setup();
+        let batches = drive(&mut monitor, base, 0..1320, 1190, 3.0);
+        let all = flatten(&batches);
+        assert!(batches
+            .iter()
+            .any(|(s, r)| *s == 1210 && r.len() == 1 && r[0].is_moored));
+        assert!(all.windows(2).all(|w| w[0].timestamp < w[1].timestamp));
+        assert!(batches.iter().any(|(_, r)| r.len() > 1));
+    }
+
+    #[test]
+    fn auto_on_backfills_without_earlier_reports() {
+        // As the router does while tracking is off: reports are requested only once the
+        // boat is under way.
+        let (mut monitor, base) = setup();
+        let mut first = None;
+        for s in 0..1020u64 {
+            let t = base + Duration::from_secs(s);
+            let speed_kn = if s > 900 { 3.0 } else { 0.0 };
+            feed_sog(&mut monitor, speed_kn, t);
+            feed_position(&mut monitor, s.saturating_sub(900) as f64 * 3.0 * 0.514444, t);
+            if s >= 900 && !monitor.is_moored(t) {
+                let reports = monitor.generate_reports(t);
+                if !reports.is_empty() && first.is_none() {
+                    first = Some((s, reports));
+                }
+            }
+        }
+        let (s, reports) = first.expect("departure never detected");
+        assert!(reports.len() > 1);
+        assert!(reports[0].is_moored);
+        assert!(meters(&reports[0]) < 5.0);
+        assert!(reports.iter().all(|r| secs(r, base) + 300 >= s));
+    }
+
+    #[test]
+    fn auto_on_backfills_when_departure_shows_between_positions() {
+        // The position window slides with time, so another message (wind, say) can be the
+        // first to see the boat under way, before any position message has.
+        let (mut monitor, base) = setup();
+        for s in 0..1020u64 {
+            let t = base + Duration::from_secs(s);
+            let speed_kn = if s > 900 { 3.0 } else { 0.0 };
+            feed_sog(&mut monitor, speed_kn, t);
+            feed_position(&mut monitor, s.saturating_sub(900) as f64 * 3.0 * 0.514444, t);
+            let between = t + Duration::from_millis(500);
+            if s >= 900 && !monitor.is_moored(between) {
+                assert!(monitor.is_moored(t), "scenario not exercised");
+                let reports = monitor.generate_reports(between);
+                assert!(reports.len() > 1, "got {} report(s)", reports.len());
+                assert!(reports[0].is_moored);
+                assert!(meters(&reports[0]) < 5.0);
+                return;
+            }
+        }
+        panic!("departure never detected");
+    }
+
+    #[test]
+    fn no_backfill_after_a_restart_while_moving_slowly() {
+        // Right after a restart the short position history makes a slowly moving boat read as
+        // moored for a few minutes: that is not a rest, and must not produce a closing report.
+        for speed_kn in [0.5, 0.8, 1.0] {
+            let (mut monitor, base) = setup();
+            let batches = drive(&mut monitor, base, 0..700, 0, speed_kn);
+            assert!(
+                batches.iter().all(|(_, r)| r.len() == 1),
+                "{speed_kn} kn: batch sizes {:?}",
+                batches.iter().map(|(_, r)| r.len()).collect::<Vec<_>>()
+            );
+            let all = flatten(&batches);
+            assert!(
+                all.iter().all(|r| !r.is_moored || secs(r, base) <= 10),
+                "{speed_kn} kn: moored row after startup"
+            );
+        }
+    }
+
+    #[test]
+    fn no_backfill_after_a_short_rest() {
+        // Startup while under way: only 60 s of rest.
+        let (mut monitor, base) = setup();
+        let batches = drive(&mut monitor, base, 0..300, 60, 3.0);
+        assert!(!batches.is_empty());
+        assert!(batches.iter().all(|(_, r)| r.len() == 1));
+    }
+
+    #[test]
+    fn no_backfill_after_a_position_gap() {
+        let (mut monitor, base) = setup();
+        drive(&mut monitor, base, 0..900, 10_000, 3.0);
+        // 120 s without data, then already under way.
+        let batches = drive(&mut monitor, base, 1020..1200, 900, 3.0);
+        assert!(!batches.is_empty());
+        assert!(batches.iter().all(|(_, r)| r.len() == 1));
+    }
+
+    #[test]
+    fn no_extra_reports_while_swinging_at_anchor() {
+        // A real 20 m radius swing with a 5 min period, at 0.35 kn SOG.
+        let (mut monitor, base) = setup();
+        let mut batches: Batches = Vec::new();
+        for s in 0..1800u64 {
+            let t = base + Duration::from_secs(s);
+            let angle = 2.0 * std::f64::consts::PI * s as f64 / 300.0;
+            feed_sog(&mut monitor, 0.35, t);
+            monitor.process_position(
+                &PositionRapidUpdate {
+                    pgn: 129025,
+                    latitude: BERTH.latitude + (20.0 / 111_320.0) * angle.sin(),
+                    longitude: BERTH.longitude
+                        + (20.0 / (111_320.0 * BERTH.latitude.to_radians().cos())) * angle.cos(),
+                },
+                t,
+            );
+            let reports = monitor.generate_reports(t);
+            if !reports.is_empty() {
+                batches.push((s, reports));
+            }
+        }
+        // From the point where the 600 s reference is full.
+        let settled: Vec<_> = batches.iter().filter(|(s, _)| *s >= 600).collect();
+        assert!(!settled.is_empty());
+        assert!(settled.iter().all(|(_, r)| r.len() == 1 && r[0].is_moored));
     }
 }

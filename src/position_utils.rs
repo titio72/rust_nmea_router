@@ -94,6 +94,41 @@ impl PositionQueue {
         self.samples.front().map(|s| s.timestamp)
     }
 
+    /// Samples in the half-open range `(from, to]`, oldest first.
+    pub fn samples_between(
+        &self,
+        from: Instant,
+        to: Instant,
+    ) -> impl DoubleEndedIterator<Item = &PositionSample> {
+        self.samples
+            .iter()
+            .filter(move |s| s.timestamp > from && s.timestamp <= to)
+    }
+
+    /// The sample in `(from, to]` that marks the boat leaving `resting`: the latest one still
+    /// within `radius_m` of it (`true`), or the closest one if none is (`false`).
+    pub fn departure_sample(
+        &self,
+        from: Instant,
+        to: Instant,
+        resting: Position,
+        radius_m: f64,
+    ) -> Option<(PositionSample, bool)> {
+        let distance_m = |s: &PositionSample| s.position.distance_to_nm(&resting) * 1852.0;
+
+        if let Some(sample) = self
+            .samples_between(from, to)
+            .rev()
+            .find(|s| distance_m(s) <= radius_m)
+        {
+            return Some((*sample, true));
+        }
+
+        self.samples_between(from, to)
+            .min_by(|a, b| distance_m(a).total_cmp(&distance_m(b)))
+            .map(|sample| (*sample, false))
+    }
+
     pub fn get_rolling_median_position(
         &self,
         time_window: Duration,
@@ -432,5 +467,64 @@ mod tests {
         assert_eq!(queue.len(), 1);
         let latest = queue.get_latest_position().unwrap();
         assert_eq!(latest.latitude, 46.0);
+    }
+
+    /// Samples 10 s apart at the given distances (meters) north of 45N 10E.
+    fn queue_at(base: Instant, north_m: &[f64]) -> PositionQueue {
+        let mut queue = PositionQueue::new(Duration::from_secs(600));
+        for (i, m) in north_m.iter().enumerate() {
+            let position = Position {
+                latitude: 45.0 + m / 111_320.0,
+                longitude: 10.0,
+            };
+            queue.add_sample(position, base + Duration::from_secs(10 * i as u64));
+        }
+        queue
+    }
+
+    const REST: Position = Position {
+        latitude: 45.0,
+        longitude: 10.0,
+    };
+
+    #[test]
+    fn test_samples_between_is_half_open() {
+        let base = Instant::now();
+        let queue = queue_at(base, &[0.0, 1.0, 2.0, 3.0]);
+        let times: Vec<u64> = queue
+            .samples_between(base + Duration::from_secs(10), base + Duration::from_secs(30))
+            .map(|s| s.timestamp.duration_since(base).as_secs())
+            .collect();
+        assert_eq!(times, vec![20, 30]);
+    }
+
+    #[test]
+    fn test_departure_sample_is_latest_within_radius() {
+        let base = Instant::now();
+        let queue = queue_at(base, &[0.0, 3.0, 12.0, 40.0, 80.0]);
+        let (sample, within) = queue
+            .departure_sample(base, base + Duration::from_secs(40), REST, 15.0)
+            .unwrap();
+        assert!(within);
+        assert_eq!(sample.timestamp, base + Duration::from_secs(20));
+    }
+
+    #[test]
+    fn test_departure_sample_falls_back_to_closest() {
+        let base = Instant::now();
+        let queue = queue_at(base, &[0.0, 25.0, 40.0, 80.0]);
+        // The sample at `base` is outside the half-open range.
+        let (sample, within) = queue
+            .departure_sample(base, base + Duration::from_secs(30), REST, 15.0)
+            .unwrap();
+        assert!(!within);
+        assert_eq!(sample.timestamp, base + Duration::from_secs(10));
+    }
+
+    #[test]
+    fn test_departure_sample_empty_range() {
+        let base = Instant::now();
+        let queue = queue_at(base, &[0.0]);
+        assert!(queue.departure_sample(base, base, REST, 15.0).is_none());
     }
 }

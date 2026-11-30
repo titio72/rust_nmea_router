@@ -25,6 +25,7 @@ This project is a learning and production-grade effort, inspired by https://gith
 - **Adaptive Database Persistence**:
   - Moored vessels: 5-minute intervals
   - Underway vessels: 30-second intervals
+  - Departure backfill: once a departure is detected, the path travelled during the detection delay is recorded, so the track starts at the berth
   - Per-metric environmental intervals
 - **Database Resilience**:
   - Health checks every 60 seconds

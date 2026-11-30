@@ -151,6 +151,9 @@ Depending on the engine status the application determines the period of the repo
 When the period expires the report is generated as described in "Boat Status Report" and stored in the database.
 The reported position is the median position of the period in case of mooring status = 1, and the last tracked position in case mooring status = 0
 
+#### Departure backfill
+Departure detection lags by about a minute, so without backfill the track would start well away from the berth, and the time from the last moored report to detection would count as underway. When a departure is detected after a real rest, `VesselMonitor::generate_reports` rebuilds that path from the in-memory queues: one closing moored report at the moment the boat left, then underway reports up to now. For the full rules see [docs/APPLICATION_SPECS.md §Departure Backfill](docs/APPLICATION_SPECS.md#departure-backfill).
+
 #### Engine status
 The engine status (0/1) is determined as 1 is the engine's RPM are > 100 and 0 if the engine RPM are <= 100
 

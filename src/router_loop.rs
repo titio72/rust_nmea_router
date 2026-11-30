@@ -63,6 +63,18 @@ fn tx_warn_due(last: &mut Option<Instant>, now: Instant) -> bool {
     true
 }
 
+/// Writes `items` in order and stops at the first failed write. A failed write has already
+/// cost a reconnect attempt; carrying on would pay that again for each remaining report and
+/// stall the CAN loop. Later reports chain from the last row actually stored, so nothing is
+/// miscounted, only the rest of the batch is lost.
+fn write_until_failure<T>(items: impl IntoIterator<Item = T>, mut write: impl FnMut(T) -> bool) {
+    for item in items {
+        if !write(item) {
+            break;
+        }
+    }
+}
+
 /// Map an assembled message to the stream the health monitor tracks, if any.
 fn stream_of(message: &nmea2k::pgns::N2kMessage) -> Option<Stream> {
     use nmea2k::pgns::N2kMessage;
@@ -346,11 +358,12 @@ impl RouterLoop {
                     let moored = self.vessel_monitor.is_moored(now);
                     self.broadcast_mooring_status(moored, now);
                 }
-                if let Some(vessel_status) = self.vessel_monitor.generate_status(now) {
-                    if vessel_status.is_valid() {
-                        self.handle_vessel_status_write(vessel_status, now);
-                    }
-                }
+                // Usually one report; a departure also yields the path travelled while it
+                // was being detected, oldest first.
+                let reports = self.vessel_monitor.generate_reports(now);
+                write_until_failure(reports.into_iter().filter(|r| r.is_valid()), |report| {
+                    self.handle_vessel_status_write(report, now)
+                });
             }
 
             if self.is_metrics_enabled() {
@@ -393,11 +406,12 @@ impl RouterLoop {
         self.signalk_broadcaster.update_time_sync_status(status_str, sync.skew);
     }
     
+    /// Returns false when the write failed, even after a reconnect.
     fn handle_vessel_status_write(
         &mut self,
         vessel_status: crate::vessel_monitor::VesselStatus,
         now: Instant,
-    ) {
+    ) -> bool {
         let db_url = self.config.database.connection.connection_url();
         let result = with_db_retry(
             &self.vessel_db,
@@ -411,6 +425,7 @@ impl RouterLoop {
         if let Some(true) = result {
             self.metrics.vessel_reports += 1;
         }
+        result.is_some()
     }
 
     fn handle_env_status_write(&mut self, now: Instant) {
@@ -652,5 +667,30 @@ mod auto_on_tests {
         let mut last = Some(false);
         assert!(!mooring_departure(&mut last, true));
         assert!(!mooring_departure(&mut last, true));
+    }
+}
+
+#[cfg(test)]
+mod report_batch_tests {
+    use super::write_until_failure;
+
+    #[test]
+    fn stops_at_the_first_failed_write() {
+        let mut attempted = Vec::new();
+        write_until_failure([1, 2, 3, 4], |n| {
+            attempted.push(n);
+            n != 2
+        });
+        assert_eq!(attempted, vec![1, 2]);
+    }
+
+    #[test]
+    fn writes_everything_when_all_succeed() {
+        let mut attempted = Vec::new();
+        write_until_failure([1, 2, 3], |n| {
+            attempted.push(n);
+            true
+        });
+        assert_eq!(attempted, vec![1, 2, 3]);
     }
 }

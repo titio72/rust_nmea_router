@@ -194,6 +194,23 @@ The system intelligently adjusts data collection frequency based on vessel activ
 - **Moored**: 30 minutes (configurable, range: 1-120 minutes)
 - **Stored Data**: Position, speed (avg/max), mooring state, engine state, distance, time
 
+#### Departure Backfill
+
+Detecting a departure takes about a minute. So that the track starts at the berth, the path travelled meanwhile is recorded as soon as the boat is detected as under way:
+
+- Detection thresholds are unchanged; only what is recorded after detection differs.
+- It happens only if the boat had been detected as moored for at least 180 s without a position gap longer than 30 s. The rest only starts counting once 600 s of uninterrupted position history exist (after startup or a gap): before that, a boat moving slowly reads as moored without having stopped.
+- If a write fails, the rest of the batch is dropped; the next report chains from the last stored row.
+- The search window starts at the later of the last generated report and 300 s ago, and ends now.
+- The resting position is the median position of the last 600 s.
+- The departure instant is that of the latest position in the window within 15 m of the resting position; if there is none, of the closest one.
+- A closing moored report is written for the departure instant. It carries the resting position if the departure position is within 15 m of it, otherwise the departure position itself.
+- Underway reports follow, one per underway period after the departure instant, while the period boundary is at least half a period before now. Each carries the last position at or before its boundary, with speed, wind and heading taken from its own interval.
+- The engine status of these reports is the one at detection time (no history is kept).
+- The current report follows. All of them are written in chronological order, each as its own transaction.
+- It also works with Auto On, where no report is written before the departure is detected.
+- Limit: if the path passes back within 15 m of the resting position, recording starts from that last pass.
+
 #### Environmental Data Reporting
 
 Per-metric configurable intervals (independent):

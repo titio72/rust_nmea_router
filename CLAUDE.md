@@ -9,6 +9,21 @@ For trip data analysis, modification protocols, and entity relationships see [DB
 
 ---
 
+## System Names
+
+There are three systems. Use these names in conversation, docs, and code comments.
+
+| Name | What it is | How it is updated | Database access |
+|------|------------|-------------------|-----------------|
+| **local** | This development box | Built and run from this checkout | `mariadb` and `nmea_router` MCP tools |
+| **boat** (or **remote**) | The system installed on the boat; SSH host `absail` | `./remote_deploy.sh` | `mariadb_boat` MCP tool (read-only) |
+| **Railway** | The view-only instance hosted on Railway | Git and Docker: Railway builds the `Dockerfile` (settings in `railway.toml`) from the branch it tracks | `mariadb_railway` MCP tool |
+
+- "Remote" always means the boat, never Railway or a git remote (say "git remote" for that).
+- Updating one system does not update the others: `remote_deploy.sh` does not touch Railway, and a git push does not touch the boat.
+
+---
+
 ## Directories
 
 ```

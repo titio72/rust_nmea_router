@@ -41,6 +41,9 @@ to vessel_status and environmental_data manually.
 
 ### vessel_status
 - One row every 30 s while underway, every 30 min while moored
+- When a departure is detected, several rows are written at once: a closing `is_moored = 1` row timestamped
+  when the boat left, then underway rows covering the detection delay (at most the last 300 s). Their
+  `engine_on` is the state at detection time. See AGENTS.md §Departure backfill.
 - `is_moored` (BOOLEAN) — TRUE when position stable within 45 m radius of a 10-min reference point for 2+ min
 - `engine_on` (TINYINT) — 0 = off, 1 = on, 2 = unknown
 - `average_wind_speed_kn` / `average_wind_angle_deg` — true wind (nullable)
