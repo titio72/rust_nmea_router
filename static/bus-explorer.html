@@ -228,13 +228,10 @@
             return `${Math.floor(s / 3600)} h`;
         }
 
-        /** Rate as "N Hz" when the interval is below 1 s, otherwise "every N s". */
+        /** Rate as "N.NN Hz" above 0.25 Hz (interval below 4 s), otherwise "every N s". */
         function formatRate(intervalS) {
             if (intervalS === null || intervalS === undefined || intervalS <= 0) return '—';
-            if (intervalS < 1) {
-                const hz = 1 / intervalS;
-                return `${hz >= 10 ? Math.round(hz) : hz.toFixed(1)} Hz`;
-            }
+            if (intervalS < 4) return `${(1 / intervalS).toFixed(2)} Hz`;
             const rounded = intervalS < 10 ? intervalS.toFixed(1) : String(Math.round(intervalS));
             return `every ${rounded.replace(/\.0$/, '')} s`;
         }
