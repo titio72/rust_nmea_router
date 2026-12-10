@@ -57,6 +57,31 @@ to vessel_status and environmental_data manually.
 - `total_distance_nm` — distance sailed in this reporting interval (not cumulative)
 - `total_time_ms` — duration of this reporting interval in milliseconds
 - `cog_deg` — course over ground; `average_heading_deg` — true heading
+- `wind_correction_table_id` (INT UNSIGNED, nullable) — `table_id` (CRC-32) of the masthead wind
+  correction table that corrected this row's wind; **NULL = raw (uncorrected) wind**. A row counts as
+  corrected when more than half its wind samples were. All rows before December 2026 are NULL, i.e. raw.
+  The wind columns hold the *corrected* values when this is set; raw wind is recovered offline from them
+  plus the table and `average_speed_kn` (SOG). See AGENTS.md §Wind correction table.
+
+### wind_correction_table
+- History of the correction tables the masthead sensor broadcast (PGN 130900): one row per change,
+  including a switch back to an earlier table, so the same `table_id` can appear several times.
+- Columns: `first_seen` (UTC), `table_id`, `enabled`, `rows_json`
+  (`[{"tws_kn", "anchors": [{"angle_deg", "da_deg", "ds_kn"} x3]}]`; dA in degrees, positive widens |TWA|; dS in knots).
+- The version that applied to a `vessel_status` row is the newest row with the same `table_id` and
+  `first_seen <=` the row's timestamp. Contents are identical for equal `table_id`s (it is a content CRC),
+  so for the table's content any row with that id will do:
+  ```sql
+  SELECT v.*, w.rows_json FROM vessel_status v
+  LEFT JOIN wind_correction_table w ON w.id = (
+      SELECT MAX(id) FROM wind_correction_table w2
+      WHERE w2.table_id = v.wind_correction_table_id)
+  WHERE v.timestamp BETWEEN :start AND :end;
+  ```
+- Carried by trip export/import, and so by the Railway sync: the export holds each row's
+  `wind_correction_table_id` and the tables the trip uses; the import adds any table missing by
+  `table_id` (with the exporter's earliest `first_seen`). Imported tables can therefore get higher `id`s
+  than newer local ones: order by `first_seen`, not `id`, to find the current table.
 
 ### environmental_data
 - `metric_id` values:

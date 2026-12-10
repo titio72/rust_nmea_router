@@ -111,6 +111,11 @@ Every 30 seconds, the following vessel status data is written to the database:
 | `engine_on` | BOOLEAN | TRUE if engine is running |
 | `total_distance_nm` | DOUBLE | Distance traveled since last report in nautical miles |
 | `total_time_ms` | BIGINT | Time elapsed since last report (milliseconds) |
+| `wind_correction_table_id` | INT UNSIGNED | Masthead wind correction table that corrected this report's wind (NULL = raw wind) |
+
+### Wind Correction Tables
+
+`wind_correction_table` keeps every correction table the masthead wind sensor broadcast (PGN 130900), one row each time the table changes: `id`, `first_seen` (UTC), `table_id` (CRC-32), `enabled`, `rows_json`. The router creates the table and the `vessel_status` column itself at startup; `schema_migration_wind_correction.sql` has the same statements for applying by hand.
 
 ### Environmental Metrics
 

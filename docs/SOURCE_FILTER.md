@@ -26,6 +26,8 @@ Add a `source_filter` section to your `config.json` file with a `pgn_source_map`
   
 - **Without filter**: If a PGN is not in the `pgn_source_map`, messages from all sources are accepted.
 
+If you filter wind (130306) to the masthead sensor, map 130900 (its correction table) to the same source, so tables from another device can never be recorded as the wind sensor's.
+
 ## Examples
 
 ### Example 1: Filter GPS position data

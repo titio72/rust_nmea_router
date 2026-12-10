@@ -28,6 +28,7 @@ use crate::time_monitor::TimeSyncStatus;
 use crate::udp_broadcaster::UdpBroadcaster;
 use crate::vessel_monitor::VesselMonitor;
 use crate::vessel_status_handler::VesselStatusHandler;
+use crate::wind_correction::WindCorrectionTracker;
 
 /// Acquire a read guard on the shared database, logging and recovering from lock poisoning.
 /// Implemented as a free function so callers can borrow other `self` fields simultaneously.
@@ -157,6 +158,8 @@ pub struct RouterLoop {
     bus_explorer: BusExplorer,
     // When the last "CAN write failed" warning was logged (rate limit)
     last_tx_warn: Option<Instant>,
+    // The masthead wind sensor's current correction table (PGN 130900)
+    wind_correction: WindCorrectionTracker,
 }
 
 /// Records the latest moored state and reports whether it just flipped from moored to
@@ -188,6 +191,13 @@ impl RouterLoop {
         health: HealthHandle,
         bus_explorer: BusExplorer,
     ) -> Self {
+        // Seeded from the newest stored table so a restart keeps labelling corrected wind.
+        let last_table_id = read_db(&vessel_db)
+            .get_last_wind_correction_table_id()
+            .unwrap_or_else(|e| {
+                warn!("Could not load the last wind correction table: {}", e);
+                None
+            });
         Self {
             socket,
             reader,
@@ -208,6 +218,7 @@ impl RouterLoop {
             last_moored: None,
             bus_explorer,
             last_tx_warn: None,
+            wind_correction: WindCorrectionTracker::new(last_table_id),
         }
     }
 
@@ -337,6 +348,12 @@ impl RouterLoop {
         self.update_signalk_time_sync_status(&sync);
 
         if sync.status == TimeSyncStatus::Synchronized {
+            // Independent of the tracking and metrics switches: the current table must be known
+            // whenever reports are written, and every change must reach the history.
+            if let nmea2k::pgns::N2kMessage::WindCorrectionTable(table) = &frame.message {
+                self.handle_wind_correction_table(table, now);
+            }
+
             let tracking_enabled = self.is_vessel_tracking_enabled();
             let auto_on = self.is_auto_on_enabled();
             // The vessel monitor must keep running while tracking is off if Auto On is
@@ -360,7 +377,11 @@ impl RouterLoop {
                 }
                 // Usually one report; a departure also yields the path travelled while it
                 // was being detected, oldest first.
-                let reports = self.vessel_monitor.generate_reports(now);
+                let mut reports = self.vessel_monitor.generate_reports(now);
+                for report in &mut reports {
+                    report.wind_correction_table_id =
+                        self.wind_correction.resolve(report.wind_correction_tag);
+                }
                 write_until_failure(reports.into_iter().filter(|r| r.is_valid()), |report| {
                     self.handle_vessel_status_write(report, now)
                 });
@@ -426,6 +447,38 @@ impl RouterLoop {
             self.metrics.vessel_reports += 1;
         }
         result.is_some()
+    }
+
+    /// Records a PGN 130900 broadcast as the current table and stores it when it changed. A
+    /// failed write is not marked stored, so the next broadcast (60 s) retries it.
+    fn handle_wind_correction_table(
+        &mut self,
+        table: &nmea2k::pgns::WindCorrectionTable,
+        now: Instant,
+    ) {
+        if !self.wind_correction.observe(table.table_id) {
+            return;
+        }
+        let first_seen = chrono::DateTime::<chrono::Utc>::from(
+            crate::utilities::dirty_instant_to_systemtime(now),
+        );
+        let db_url = self.config.database.connection.connection_url();
+        let stored = with_db_retry(
+            &self.vessel_db,
+            &mut self.db_health_check,
+            &db_url,
+            "wind correction table write",
+            |db| db.insert_wind_correction_table(table, first_seen),
+        );
+        if stored.is_some() {
+            self.wind_correction.mark_stored(table.table_id);
+            info!(
+                "Wind correction table {:08X} stored (enabled {}, {} rows)",
+                table.table_id,
+                table.enabled,
+                table.rows.len()
+            );
+        }
     }
 
     fn handle_env_status_write(&mut self, now: Instant) {

@@ -33,6 +33,7 @@ struct RawSample {
     average_wind_angle_deg: Option<f64>,
     average_apparent_wind_speed_kn: Option<f64>,
     average_apparent_wind_angle_deg: Option<f64>,
+    wind_correction_table_id: Option<u32>,
 }
 
 struct ResampledRow {
@@ -49,6 +50,7 @@ struct ResampledRow {
     average_wind_angle_deg: Option<f64>,
     average_apparent_wind_speed_kn: Option<f64>,
     average_apparent_wind_angle_deg: Option<f64>,
+    wind_correction_table_id: Option<u32>,
 }
 
 fn parse_mysql_dt(s: &str) -> Result<DateTime<Utc>, AppError> {
@@ -113,6 +115,19 @@ fn mode_engine_on(bucket: &[&RawSample]) -> u8 {
         .map(|s| s.engine_on)
         .find(|v| counts.get(*v as usize).copied().unwrap_or(0) == max_count)
         .unwrap_or(2)
+}
+
+/// Most frequent `wind_correction_table_id` in the bucket, counting `None` (uncorrected) as a
+/// value so a mostly uncorrected bucket stays uncorrected; ties go to the most recent sample.
+fn mode_wind_correction_table_id(bucket: &[&RawSample]) -> Option<u32> {
+    let count = |id: Option<u32>| bucket.iter().filter(|s| s.wind_correction_table_id == id).count();
+    let max_count = bucket.iter().map(|s| count(s.wind_correction_table_id)).max().unwrap_or(0);
+    bucket
+        .iter()
+        .rev()
+        .map(|s| s.wind_correction_table_id)
+        .find(|&id| count(id) == max_count)
+        .flatten()
 }
 
 /// Bucket dense samples into `interval_secs`-sized groups (cumulative from `seed_ts`),
@@ -186,6 +201,7 @@ fn resample_buckets(
             bucket_mean(bucket, |s| s.average_apparent_wind_speed_kn);
         let average_apparent_wind_angle_deg =
             bucket_angle_mean(bucket, |s| s.average_apparent_wind_angle_deg);
+        let wind_correction_table_id = mode_wind_correction_table_id(bucket);
 
         rows.push(ResampledRow {
             timestamp: ts,
@@ -201,6 +217,7 @@ fn resample_buckets(
             average_wind_angle_deg,
             average_apparent_wind_speed_kn,
             average_apparent_wind_angle_deg,
+            wind_correction_table_id,
         });
 
         prev_position = position;
@@ -312,7 +329,8 @@ impl VesselDatabase {
                 r"SELECT DATE_FORMAT(timestamp, '%Y-%m-%d %H:%i:%S.%f') AS ts,
                          latitude, longitude, max_speed_kn, engine_on,
                          average_heading_deg, average_wind_speed_kn, average_wind_angle_deg,
-                         average_apparent_wind_speed_kn, average_apparent_wind_angle_deg
+                         average_apparent_wind_speed_kn, average_apparent_wind_angle_deg,
+                         wind_correction_table_id
                   FROM vessel_status WHERE timestamp BETWEEN :start AND :end ORDER BY timestamp ASC",
                 params! { "start" => &start_str, "end" => &end_str },
             )?;
@@ -345,6 +363,9 @@ impl VesselDatabase {
                 let average_apparent_wind_angle_deg: Option<f64> = row
                     .get_opt("average_apparent_wind_angle_deg")
                     .and_then(|r| r.ok());
+                let wind_correction_table_id: Option<u32> = row
+                    .get_opt("wind_correction_table_id")
+                    .and_then(|r| r.ok());
                 samples.push(RawSample {
                     ts: parse_mysql_dt(&ts_str)?,
                     position: Position { latitude, longitude },
@@ -355,6 +376,7 @@ impl VesselDatabase {
                     average_wind_angle_deg,
                     average_apparent_wind_speed_kn,
                     average_apparent_wind_angle_deg,
+                    wind_correction_table_id,
                 });
             }
 
@@ -389,13 +411,13 @@ impl VesselDatabase {
                          is_moored, engine_on, total_distance_nm, total_time_ms,
                          average_wind_speed_kn, average_wind_angle_deg,
                          average_apparent_wind_speed_kn, average_apparent_wind_angle_deg,
-                         cog_deg, average_heading_deg)
+                         cog_deg, average_heading_deg, wind_correction_table_id)
                       VALUES
                         (:timestamp, :latitude, :longitude, :avg_speed, :max_speed,
                          1, :engine_on, :total_distance, :total_time,
                          :avg_wind_speed, :avg_wind_angle,
                          :avg_app_wind_speed, :avg_app_wind_angle,
-                         :cog_deg, :avg_heading_deg)",
+                         :cog_deg, :avg_heading_deg, :wind_correction_table_id)",
                     params! {
                         "timestamp" => row.timestamp.format(MYSQL_TS_FMT).to_string(),
                         "latitude" => row.position.latitude,
@@ -411,6 +433,7 @@ impl VesselDatabase {
                         "avg_app_wind_angle" => row.average_apparent_wind_angle_deg,
                         "cog_deg" => row.cog_deg,
                         "avg_heading_deg" => row.average_heading_deg,
+                        "wind_correction_table_id" => row.wind_correction_table_id,
                     },
                 )?;
             }
@@ -547,6 +570,7 @@ mod tests {
             average_wind_angle_deg: Some(wind_angle),
             average_apparent_wind_speed_kn: Some(wind_speed),
             average_apparent_wind_angle_deg: Some(wind_angle),
+            wind_correction_table_id: None,
         }
     }
 
@@ -746,5 +770,24 @@ mod tests {
         assert_eq!(mode_engine_on(&[&off, &on]), 1);
         // Tied 1-1 the other way: the last sample (engine off) should win.
         assert_eq!(mode_engine_on(&[&on, &off]), 0);
+    }
+
+    #[test]
+    fn mode_wind_correction_table_id_counts_null() {
+        const A: u32 = 0x5330A1DE;
+        let base = DateTime::parse_from_rfc3339("2026-08-03T22:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let with_id = |secs: i64, id: Option<u32>| {
+            let mut s = sample(base + chrono::Duration::seconds(secs), 42.925, 9.3564, 90.0, 10.0, 45.0);
+            s.wind_correction_table_id = id;
+            s
+        };
+        let (a0, n1, n2) = (with_id(0, Some(A)), with_id(10, None), with_id(20, None));
+        assert_eq!(mode_wind_correction_table_id(&[&a0, &n1, &n2]), None);
+        let (a1, a2) = (with_id(10, Some(A)), with_id(20, Some(A)));
+        assert_eq!(mode_wind_correction_table_id(&[&a0, &a1, &n2]), Some(A));
+        assert_eq!(mode_wind_correction_table_id(&[&n1, &a2]), Some(A)); // tie -> latest
+        assert_eq!(mode_wind_correction_table_id(&[&a0, &n1]), None); // tie -> latest
     }
 }

@@ -78,7 +78,7 @@ The supported messages are:
 18. 129794 AIS Class A Static Data
 19. 129809 AIS Class B Static Data Part A
 20. 129810 AIS Class B Static Data Part B
-21. 130306 Wind speed and direction
+21. 130306 Wind speed and direction (byte 7 also carries the masthead sensor's correction tag, see "Wind correction table")
 22. 130310 Environmental Parameters (obsolete: water/air temperature, atmospheric pressure; decoded, not yet used)
 23. 130312 Temperature
 24. 130313 Humidity
@@ -89,6 +89,7 @@ The supported messages are:
 29. 126464 PGN List (transmitted only: the router's transmit/receive PGN lists, on request)
 30. 126993 Heartbeat (transmitted only: the router's heartbeat, every 60 s)
 31. 126996 Product Information (decoded and transmitted: device model and software version; the router's own, on request)
+32. 130900 Wind correction table (proprietary, fast-packet; sent by the custom `n2k_wind` masthead sensor, manufacturer code 2046)
 
 Items 26-31 are ISO network management PGNs, used only by the bus explorer (`src/bus_explorer/`); they never count as navigation or environmental data.
 The application constantly monitors the status of the CAN bus, and, in case of failure, start retrying until reconnection. In case of repeated failure, each retry must be at least 5s apart.
@@ -166,6 +167,15 @@ In alternative (ti be observed in the field which one is more accurate), the che
 The wind data is received through PGN 130306 frm the bus. Only apparent wind messages are considered for the Boat Status Report. The application will automatically convert the apparent wind to true wind using the last received SOG.
 In other words, the application will filter out the true wind, coming from the bus, but it will convert the apparent into true using the "rapid update sog" received with 129026 to calculate the true wind.
 Only the calculated true wind will queued up for processing.
+
+#### Wind correction table
+The masthead wind sensor (`n2k_wind` firmware, `~/Documents/PlatformIO/Projects/n2k_wind`) can correct its output with an upwash correction table. The router records which reports carry corrected wind, so the stored data can later be used offline to fit a better table. The router never undoes the correction.
+- PGN 130306 byte 7: bit 3 set and bits 0-2 clear = the sample was corrected; bits 4-7 = the low 4 bits of the table's `table_id` (the tag). Anything else (0 from older firmware, 0xFF reserved from standard senders) = uncorrected.
+- PGN 130900 carries the table (CRC-32 `table_id`, enabled flag, up to 10 rows of TWS + 3 anchors). It is accepted only with manufacturer code 2046, industry 4, message type 1, version 1 and a matching CRC. It is broadcast at sensor startup, on change and every 60 s.
+- Each `vessel_status` report gets `wind_correction_table_id`: the current table when more than half the period's wind samples were corrected, NULL (= raw) otherwise. If the tag doesn't match the current table (a change whose broadcast hasn't arrived yet), the current (previous) table is still used and a warning logged; NULL is written for corrected wind only before any table was ever seen.
+- Every table change is appended to `wind_correction_table` (switching back to an earlier table appends again). Repeats of the same table write nothing. At startup the newest stored table seeds the current one. Table capture runs whenever time is synchronized, regardless of the tracking/metrics switches.
+- Trip export/import (and so the Railway sync) carries each row's table id and the tables the trip uses; the import adds tables missing by `table_id`. The current table at startup is the newest by `first_seen`, so imported older tables don't displace it.
+- Code: `nmea2k/src/pgns/pgn130900.rs`, `src/wind_correction.rs`, `src/db/operations/wind_correction.rs`. Design: `docs/superpowers/specs/2026-12-08-wind-correction-capture-design.md`.
 
 #### Heading data colleciton
 The heading is received from the bus with 127250 PGN. The application will accept only the Magnetic heading (consider unreliable the true heading coming from the bus) and apply the WMM 2025 declination to obtain the true heading.

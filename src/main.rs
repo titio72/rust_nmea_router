@@ -33,6 +33,7 @@ pub mod routing;
 pub mod utilities;
 mod vessel_monitor;
 mod vessel_status_handler;
+mod wind_correction;
 mod web;
 
 use config::Config;

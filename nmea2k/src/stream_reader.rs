@@ -225,6 +225,7 @@ pub fn is_fast_packet_pgn(pgn: u32) -> bool {
             | 129794
             | 129809
             | 129810
+            | 130900 // proprietary: n2k_wind correction table
     )
 }
 
@@ -263,6 +264,29 @@ mod tests {
     ///
     /// Assembled 26-byte payload decodes to:
     ///   MMSI 232055903, lat ≈ 43.6773°N, lon ≈ 10.2707°E
+    /// The wind sensor's proprietary correction table (PGN 130900) spans several frames and
+    /// must be reassembled before decoding. Payload: the firmware's shared golden vector.
+    #[test]
+    fn test_fast_packet_pgn130900_correction_table() {
+        let hex = "FE9F0101DEA1305301023C002DC4FF00005FD8FF000096ECFF0000640028DDFF00005FF6FF00009614000500";
+        let payload: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let mut reader = N2kStreamReader::new();
+        let can_id = make_can_id(7, 130900, 12);
+        let frames = crate::fast_packet_writer::encode_fast_packet(&payload, 0);
+        assert!(frames.len() > 1);
+        let mut assembled = None;
+        for f in &frames {
+            assembled = reader.process_frame(can_id, f);
+        }
+        match assembled.expect("last frame should complete the message").message {
+            N2kMessage::WindCorrectionTable(t) => assert_eq!(t.table_id, 0x5330A1DE),
+            other => panic!("expected WindCorrectionTable, got {:?}", other),
+        }
+    }
+
     #[test]
     fn test_fast_packet_pgn129039_four_frames() {
         use crate::pgns::N2kMessage;

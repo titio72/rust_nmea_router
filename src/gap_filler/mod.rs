@@ -212,6 +212,7 @@ fn build_corrected_restart_record(
         apparent_wind_angle_deg: gap.after_record.apparent_wind_angle_deg,
         cog_deg,
         average_heading_deg: gap.after_record.average_heading_deg,
+        wind_correction_table_id: None,
     }
 }
 

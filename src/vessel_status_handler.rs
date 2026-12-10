@@ -88,6 +88,7 @@ impl VesselStatusHandler {
             apparent_wind_angle_deg: status.apparent_wind_angle_deg,
             cog_deg,
             average_heading_deg,
+            wind_correction_table_id: status.wind_correction_table_id,
         }
     }
 
@@ -297,6 +298,35 @@ mod tests {
     use crate::utilities::EngineStatus;
 
     #[test]
+    fn operation_copies_wind_correction_table_id() {
+        use crate::position_utils::Position;
+        use crate::vessel_monitor::VesselStatus;
+        use std::time::{Duration, Instant};
+        let status = VesselStatus {
+            current_position: Position { latitude: 45.0, longitude: 10.0 },
+            median_position: None,
+            number_of_samples: 10,
+            max_speed_kn: 5.0,
+            is_moored: false,
+            engine_on: EngineStatus::Off,
+            wind_speed_kn: None,
+            max_wind_speed_kn: None,
+            wind_speed_variance: None,
+            wind_angle_deg: None,
+            wind_angle_variance: None,
+            apparent_wind_speed_kn: Some(10.0),
+            apparent_wind_angle_deg: Some(40.0),
+            average_heading_deg: None,
+            wind_correction_tag: Some(0x0E),
+            wind_correction_table_id: Some(0x5330A1DE),
+            timestamp: Instant::now(),
+            period: Duration::from_secs(30),
+        };
+        let op = VesselStatusHandler::new().generate_vessel_status_operation(&status);
+        assert_eq!(op.wind_correction_table_id, Some(0x5330A1DE));
+    }
+
+    #[test]
     fn test_set_last_persisted_status() {
         use crate::position_utils::Position;
 
@@ -324,6 +354,7 @@ mod tests {
             apparent_wind_angle_deg: None,
             cog_deg: None,
             average_heading_deg: None,
+            wind_correction_table_id: None,
         };
 
         state.set_last_persisted_status(&status);
@@ -375,6 +406,7 @@ mod tests {
             apparent_wind_angle_deg: None,
             cog_deg: Some(090.0),
             average_heading_deg: Some(090.0),
+            wind_correction_table_id: None,
         };
 
         state.set_last_persisted_status(&status);

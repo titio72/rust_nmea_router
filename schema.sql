@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS vessel_status (
     average_heading_deg DECIMAL(4,1) COMMENT 'Average heading over reporting period in degrees (NULL if no heading data)',
     average_apparent_wind_speed_kn DECIMAL(4,2) COMMENT 'Average apparent wind speed over reporting period in knots (NULL if no wind data)',
     average_apparent_wind_angle_deg DECIMAL(4,1) COMMENT 'Average apparent wind angle (bow-relative, 0-360) over reporting period in degrees (NULL if no wind data)',
+    wind_correction_table_id INT UNSIGNED NULL COMMENT 'table_id (CRC-32) of the wind correction table that corrected this report''s wind; NULL = uncorrected (raw)',
     INDEX idx_timestamp (timestamp),
     INDEX idx_moored (is_moored, timestamp)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -63,6 +64,25 @@ COMMENT='Stores vessel navigation status reports';
 -- Apparent wind columns (VesselDatabase::new() applies these best-effort at startup):
 -- ALTER TABLE vessel_status ADD COLUMN average_apparent_wind_speed_kn DECIMAL(4,2) COMMENT 'Average apparent wind speed over reporting period in knots (NULL if no wind data)';
 -- ALTER TABLE vessel_status ADD COLUMN average_apparent_wind_angle_deg DECIMAL(4,1) COMMENT 'Average apparent wind angle (bow-relative, 0-360) over reporting period in degrees (NULL if no wind data)';
+-- Wind correction column (VesselDatabase::new() applies this best-effort at startup):
+-- ALTER TABLE vessel_status ADD COLUMN wind_correction_table_id INT UNSIGNED NULL COMMENT 'table_id (CRC-32) of the wind correction table that corrected this report''s wind; NULL = uncorrected (raw)';
+
+-- ============================================================================
+-- WIND CORRECTION TABLE HISTORY
+-- ============================================================================
+-- Every correction table the masthead wind sensor broadcasts (PGN 130900), one row each time
+-- it changes (switching back to an earlier table adds a row too). vessel_status rows reference
+-- table_id; the version in effect is the newest row with that table_id and first_seen <= the
+-- report time. Created best-effort at startup by VesselDatabase::new().
+CREATE TABLE IF NOT EXISTS wind_correction_table (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    first_seen DATETIME(3) NOT NULL COMMENT 'UTC time of the broadcast that introduced this version',
+    table_id INT UNSIGNED NOT NULL COMMENT 'CRC-32 from PGN 130900',
+    enabled BOOLEAN NOT NULL,
+    rows_json JSON NOT NULL COMMENT '[{tws_kn, anchors:[{angle_deg, da_deg, ds_kn} x3]}]',
+    INDEX idx_table_id (table_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+COMMENT='History of masthead wind correction tables; one row per change';
 
 -- ============================================================================
 -- ENVIRONMENTAL DATA TABLE

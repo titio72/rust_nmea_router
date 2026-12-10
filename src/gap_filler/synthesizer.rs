@@ -333,6 +333,7 @@ fn synthesize_interval(
             apparent_wind_angle_deg,
             cog_deg,
             average_heading_deg,
+            wind_correction_table_id: None,
         },
         env_metrics,
     })

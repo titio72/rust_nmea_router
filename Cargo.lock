@@ -1660,6 +1660,7 @@ name = "nmea2k"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "crc32fast",
  "embedded-can",
  "nmea2000",
  "socketcan",

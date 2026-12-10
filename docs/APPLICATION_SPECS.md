@@ -158,7 +158,8 @@ External Systems:
 
 | PGN | Message Type | Description | Update Rate |
 |-----|--------------|-------------|-------------|
-| 130306 | WindData | Wind speed, angle, reference | 100ms |
+| 130306 | WindData | Wind speed, angle, reference; byte 7 = masthead correction tag | 100ms |
+| 130900 | WindCorrectionTable | Proprietary: masthead wind sensor correction table (fast-packet) | 60s and on change |
 | 130310 | EnvironmentalParameters | Water/air temperature, atmospheric pressure (obsolete PGN; decoded, not yet used) | 500ms |
 | 130312 | Temperature | Multi-instance temperature | 2s |
 | 130313 | Humidity | Relative humidity | 2s |

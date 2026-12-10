@@ -582,6 +582,8 @@ Writes a trip to a JSON file on the server.
 
 **Response**: `"data": "Trip 132 exported to static/exports/trip_132.json"`
 
+Wind correction: each `vs` row whose wind was corrected by the masthead sensor carries `wct` (the correction `table_id`; absent for raw wind), and the top-level `wct` array holds the tables those rows use: `{"id", "seen" (earliest first_seen, ISO 8601), "en", "rows"}`. Both are omitted for a trip with no corrected wind.
+
 ---
 
 ### Import Trip
@@ -595,6 +597,8 @@ curl -X POST -F "file=@trip_132.json" http://localhost:8080/api/import_trip
 ```
 
 **Response**: `"data"` is a human-readable confirmation string; on failure `"status": "error"` (`"No file uploaded"` if the `file` field is missing).
+
+The import (and the sync receive endpoint, which uses it) restores each row's `wct` and adds every table in the top-level `wct` array that the database doesn't have yet (by `table_id`); a table already present is left as it is.
 
 ---
 

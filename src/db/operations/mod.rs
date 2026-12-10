@@ -9,6 +9,7 @@ pub mod mooring_fix;
 pub mod sync;
 pub mod forecast;
 pub mod trip_update;
+pub mod wind_correction;
 
 // Test data operations - only available in test builds
 #[cfg(test)]

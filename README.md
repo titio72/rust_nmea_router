@@ -12,6 +12,7 @@ This project is a learning and production-grade effort, inspired by https://gith
   - Position (129025, 129029)
   - Speed & Heading (129026, 127250, 127251)
   - Environmental Data (130306, 130312, 130313, 130314)
+  - Masthead wind correction table (130900, proprietary)
   - Attitude/Roll (127257)
   - Depth & Water Speed (128267, 128259)
   - Engine Data (127488)
@@ -1204,10 +1205,27 @@ CREATE TABLE vessel_status (
   average_heading_deg DECIMAL(4,1) COMMENT 'Average heading over reporting period in degrees (NULL if no heading data)',
   average_apparent_wind_speed_kn DECIMAL(4,2) COMMENT 'Average apparent wind speed over reporting period in knots (NULL if no wind data)',
   average_apparent_wind_angle_deg DECIMAL(4,1) COMMENT 'Average apparent wind angle (bow-relative, 0-360) over reporting period in degrees (NULL if no wind data)',
+  wind_correction_table_id INT UNSIGNED NULL COMMENT 'table_id (CRC-32) of the wind correction table that corrected this report''s wind; NULL = uncorrected (raw)',
   INDEX idx_timestamp (timestamp),
   INDEX idx_moored (is_moored, timestamp)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 COMMENT='Stores vessel navigation status reports';
+```
+
+### `wind_correction_table` Table
+
+History of the masthead wind sensor's correction tables (proprietary PGN 130900): one row each time the table changes. `vessel_status.wind_correction_table_id` refers to `table_id`. The router creates this table and the column above itself at startup.
+
+```sql
+CREATE TABLE IF NOT EXISTS wind_correction_table (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    first_seen DATETIME(3) NOT NULL COMMENT 'UTC time of the broadcast that introduced this version',
+    table_id INT UNSIGNED NOT NULL COMMENT 'CRC-32 from PGN 130900',
+    enabled BOOLEAN NOT NULL,
+    rows_json JSON NOT NULL COMMENT '[{tws_kn, anchors:[{angle_deg, da_deg, ds_kn} x3]}]',
+    INDEX idx_table_id (table_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+COMMENT='History of masthead wind correction tables; one row per change';
 ```
 
 ### `environmental_data` Table

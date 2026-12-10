@@ -11,6 +11,11 @@ pub struct WindData {
     pub speed: f64, // m/s
     pub angle: f64, // radians
     pub reference: WindReference,
+    /// Masthead correction (custom `n2k_wind` firmware, byte 7): `Some(table_id & 0x0F)` when
+    /// the sample was corrected by the sensor's correction table (bit 3 set, bits 0-2 clear),
+    /// `None` otherwise. Older firmware sends 0 there; standard senders fill the reserved byte
+    /// with 1s (0xFF), which the bits 0-2 check rejects.
+    pub correction_tag: Option<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +48,7 @@ impl WindData {
             speed,
             angle,
             reference: WindReference::Apparent,
+            correction_tag: None,
         }
     }
 
@@ -64,6 +70,10 @@ impl WindData {
                 4 => WindReference::TrueWater,
                 _ => WindReference::Apparent,
             },
+            correction_tag: data
+                .get(7)
+                .filter(|&&status| status & 0x0F == 0x08)
+                .map(|&status| status >> 4),
         })
     }
 
@@ -96,6 +106,25 @@ mod tests {
         assert!((wind.speed - 4.36).abs() < 1e-9);
         assert!((wind.angle - 2.27).abs() < 1e-4);
         assert!(matches!(wind.reference, WindReference::TrueBoat));
+    }
+
+    #[test]
+    fn correction_tag_set_when_corrected() {
+        let d = [0x00, 0xB4, 0x01, 0xAC, 0x58, 0x02, 0x64, 0xE8];
+        assert_eq!(WindData::from_bytes(&d).unwrap().correction_tag, Some(0x0E));
+    }
+
+    #[test]
+    fn correction_tag_none_for_old_firmware_and_uncorrected() {
+        for d in [
+            [0x00, 0xB4, 0x01, 0xAC, 0x58, 0x02, 0x64, 0x00], // old firmware: byte 7 = 0
+            [0x00, 0xB4, 0x01, 0xAC, 0x58, 0x02, 0xFF, 0xF0], // bit 3 clear: tag bits ignored
+            [0x00, 0xB4, 0x01, 0xAC, 0x58, 0x02, 0xFF, 0xFF], // standard sender: reserved = 1s
+        ] {
+            assert_eq!(WindData::from_bytes(&d).unwrap().correction_tag, None);
+        }
+        let short = [0x00, 0xB4, 0x01, 0xAC, 0x58, 0x02];
+        assert_eq!(WindData::from_bytes(&short).unwrap().correction_tag, None);
     }
 
     #[test]

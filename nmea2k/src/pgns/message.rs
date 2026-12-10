@@ -28,6 +28,7 @@ use super::pgn130310::EnvironmentalParameters;
 use super::pgn130312::Temperature;
 use super::pgn130313::Humidity;
 use super::pgn130314::ActualPressure;
+use super::pgn130900::WindCorrectionTable;
 
 fn format_data_bytes(data: &[u8]) -> String {
     data.iter()
@@ -55,6 +56,7 @@ pub enum N2kMessage {
     NavigationData(NavigationData),
     GnssDops(GnssDops),
     WindData(WindData),
+    WindCorrectionTable(WindCorrectionTable),
     EnvironmentalParameters(EnvironmentalParameters),
     Temperature(Temperature),
     Humidity(Humidity),
@@ -145,6 +147,9 @@ impl N2kMessage {
             130306 => WindData::from_bytes(data)
                 .map(N2kMessage::WindData)
                 .unwrap_or(N2kMessage::Unknown(pgn, data.to_vec())),
+            130900 => WindCorrectionTable::from_bytes(data)
+                .map(N2kMessage::WindCorrectionTable)
+                .unwrap_or(N2kMessage::Unknown(pgn, data.to_vec())),
             130310 => EnvironmentalParameters::from_bytes(data)
                 .map(N2kMessage::EnvironmentalParameters)
                 .unwrap_or(N2kMessage::Unknown(pgn, data.to_vec())),
@@ -181,6 +186,7 @@ impl fmt::Display for N2kMessage {
             N2kMessage::NavigationData(msg) => write!(f, "{}", msg),
             N2kMessage::GnssDops(msg) => write!(f, "{}", msg),
             N2kMessage::WindData(msg) => write!(f, "{}", msg),
+            N2kMessage::WindCorrectionTable(msg) => write!(f, "{}", msg),
             N2kMessage::EnvironmentalParameters(msg) => write!(f, "{}", msg),
             N2kMessage::Temperature(msg) => write!(f, "{}", msg),
             N2kMessage::Humidity(msg) => write!(f, "{}", msg),

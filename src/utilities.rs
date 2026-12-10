@@ -305,6 +305,26 @@ impl<T> TimedQueue<T> {
     }
 }
 
+impl<T: Copy> TimedQueue<T> {
+    /// Values in the half-open time range `(from, to]`, oldest first.
+    pub fn values_between(&self, from: Instant, to: Instant) -> Vec<T> {
+        self.samples
+            .iter()
+            .filter(|s| s.timestamp > from && s.timestamp <= to)
+            .map(|s| s.value)
+            .collect()
+    }
+
+    /// Values no older than `time_window` before `now`, oldest first (the window `get_average` uses).
+    pub fn values_since(&self, time_window: Duration, now: Instant) -> Vec<T> {
+        self.samples
+            .iter()
+            .filter(|s| s.timestamp >= now - time_window)
+            .map(|s| s.value)
+            .collect()
+    }
+}
+
 impl TimedQueue<f64> {
     pub fn get_average(&self, time_window: Duration, now: Instant) -> Option<f64> {
         let recent_values: Vec<&f64> = self
@@ -322,15 +342,6 @@ impl TimedQueue<f64> {
         let sum: f64 = recent_values.iter().copied().sum();
         let count = recent_values.len() as f64;
         Some(sum / count)
-    }
-
-    /// Values in the half-open time range `(from, to]`, oldest first.
-    pub fn values_between(&self, from: Instant, to: Instant) -> Vec<f64> {
-        self.samples
-            .iter()
-            .filter(|s| s.timestamp > from && s.timestamp <= to)
-            .map(|s| s.value)
-            .collect()
     }
 
     pub fn get_latest_sample(&self) -> Option<&Sample<f64>> {
@@ -522,6 +533,18 @@ pub async fn cleanup_old_exports() {
 mod tests {
     use super::*;
     use approx::assert_abs_diff_eq;
+
+    #[test]
+    fn timed_queue_window_values_for_non_f64() {
+        let t0 = Instant::now();
+        let mut q: TimedQueue<Option<u8>> = TimedQueue::new(Duration::from_secs(600));
+        q.add_sample(Some(1), t0);
+        q.add_sample(None, t0 + Duration::from_secs(10));
+        q.add_sample(Some(3), t0 + Duration::from_secs(20));
+        let now = t0 + Duration::from_secs(25);
+        assert_eq!(q.values_since(Duration::from_secs(15), now), vec![None, Some(3)]);
+        assert_eq!(q.values_between(t0, t0 + Duration::from_secs(20)), vec![None, Some(3)]);
+    }
 
     #[test]
     fn test_instant_to_rfc3339() {

@@ -10,6 +10,7 @@ license = "MIT OR Apache-2.0"
 nmea2000 = "0.2.2"
 embedded-can = "0.4"
 tracing = "0.1"
+crc32fast = "1"
 chrono = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -85,7 +85,7 @@ impl VesselDatabase {
                 }
             }
 
-            // Best-effort migrations for trips columns added in later versions (same
+            // Best-effort migrations for columns and tables added in later versions (same
             // pattern as the trip_legs_cache / heatmap_cache migrations). One statement
             // per column on purpose: a combined multi-column ALTER fails atomically as
             // soon as a single column already exists. Errors are ignored (column already
@@ -100,6 +100,16 @@ impl VesselDatabase {
                 "ALTER TABLE trips ADD COLUMN version BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Bumped on every change to this row; drives remote sync change-detection'",
                 "ALTER TABLE vessel_status ADD COLUMN average_apparent_wind_speed_kn DECIMAL(4,2) COMMENT 'Average apparent wind speed over reporting period in knots (NULL if no wind data)'",
                 "ALTER TABLE vessel_status ADD COLUMN average_apparent_wind_angle_deg DECIMAL(4,1) COMMENT 'Average apparent wind angle (bow-relative, 0-360) over reporting period in degrees (NULL if no wind data)'",
+                "ALTER TABLE vessel_status ADD COLUMN wind_correction_table_id INT UNSIGNED NULL COMMENT 'table_id (CRC-32) of the wind correction table that corrected this report''s wind; NULL = uncorrected (raw)'",
+                r"CREATE TABLE IF NOT EXISTS wind_correction_table (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        first_seen DATETIME(3) NOT NULL COMMENT 'UTC time of the broadcast that introduced this version',
+                        table_id INT UNSIGNED NOT NULL COMMENT 'CRC-32 from PGN 130900',
+                        enabled BOOLEAN NOT NULL,
+                        rows_json JSON NOT NULL COMMENT '[{tws_kn, anchors:[{angle_deg, da_deg, ds_kn} x3]}]',
+                        INDEX idx_table_id (table_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    COMMENT='History of masthead wind correction tables; one row per change'",
             ] {
                 let _ = conn.query_drop(sql);
             }

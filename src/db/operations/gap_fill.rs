@@ -161,6 +161,7 @@ impl VesselDatabase {
                         apparent_wind_angle_deg: apparent_wind_angle,
                         cog_deg,
                         average_heading_deg: heading_deg,
+                        wind_correction_table_id: None,
                     };
 
                     gaps.push(Gap {
@@ -861,6 +862,7 @@ mod tests {
             apparent_wind_angle_deg: None,
             cog_deg: None,
             average_heading_deg: None,
+            wind_correction_table_id: None,
         };
         db.insert_synthetic_vessel_status(&op).unwrap();
         let mut conn = db.pool.get_conn().unwrap();

@@ -26,6 +26,8 @@ pub struct VesselStatusOperation {
     pub apparent_wind_angle_deg: Option<f64>,
     pub cog_deg: Option<f64>,
     pub average_heading_deg: Option<f64>,
+    /// `table_id` of the wind correction table that corrected this report's wind; `None` = raw.
+    pub wind_correction_table_id: Option<u32>,
 }
 
 /// Represents a trip operation to be performed atomically with vessel status insert

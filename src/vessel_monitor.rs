@@ -7,6 +7,7 @@
 use crate::mooring_detection::MooringDetectionQueue;
 use crate::position_utils::{Position, PositionQueue, PositionSample};
 use crate::utilities::{average_angle, calculate_true_wind, EngineStatus, TimedQueue};
+use crate::wind_correction::majority_correction_tag;
 use nmea2k::pgns::{CogSogRapidUpdate, HeadingReference, PositionRapidUpdate};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,11 @@ pub struct VesselStatus {
     pub apparent_wind_speed_kn: Option<f64>,
     pub apparent_wind_angle_deg: Option<f64>,
     pub average_heading_deg: Option<f64>,
+    /// Majority PGN 130306 correction tag of the period (`table_id & 0x0F`); `None` = uncorrected.
+    pub wind_correction_tag: Option<u8>,
+    /// The correction table that tag resolves to. The monitor leaves it `None`; the router
+    /// loop fills it from the `WindCorrectionTracker` before the report is written.
+    pub wind_correction_table_id: Option<u32>,
     pub timestamp: Instant,
     pub period: Duration,
 }
@@ -107,6 +113,7 @@ pub struct VesselMonitor {
     wind_angles: TimedQueue<f64>,
     apparent_wind_speeds: TimedQueue<f64>,
     apparent_wind_angles: TimedQueue<f64>,
+    wind_correction_tags: TimedQueue<Option<u8>>,
     headings: TimedQueue<f64>,
     last_event_time: Instant,
     engine_on: EngineStatus,
@@ -146,6 +153,7 @@ impl VesselMonitor {
             wind_angles: TimedQueue::new(sample_age_window),
             apparent_wind_speeds: TimedQueue::new(sample_age_window),
             apparent_wind_angles: TimedQueue::new(sample_age_window),
+            wind_correction_tags: TimedQueue::new(sample_age_window),
             headings: TimedQueue::new(sample_age_window),
             last_event_time: now,
             engine_on: EngineStatus::Unknown,
@@ -272,6 +280,7 @@ impl VesselMonitor {
             crate::utilities::normalize0_360(wind_angle_deg),
             timestamp,
         );
+        self.wind_correction_tags.add_sample(wind_msg.correction_tag, timestamp);
         // verify if the speed sample is recent enough
         let speed_sample = self.speeds.get_latest_sample();
         if let Some(speed) = speed_sample {
@@ -481,6 +490,10 @@ impl VesselMonitor {
                 self.apparent_wind_angles.values_between(from, until),
             ),
             average_heading_deg: angle_mean(self.headings.values_between(from, until)),
+            wind_correction_tag: majority_correction_tag(
+                &self.wind_correction_tags.values_between(from, until),
+            ),
+            wind_correction_table_id: None,
             timestamp: until,
             period: until.saturating_duration_since(from),
         }
@@ -549,6 +562,12 @@ impl VesselMonitor {
             apparent_wind_speed_kn,
             apparent_wind_angle_deg,
             average_heading_deg: average_heading,
+            wind_correction_tag: majority_correction_tag(
+                &self
+                    .wind_correction_tags
+                    .values_since(self.status_report_period, now),
+            ),
+            wind_correction_table_id: None,
         })
     }
 }
@@ -675,6 +694,37 @@ mod tests {
         assert!((aws - 12.0).abs() < 0.05, "AWS {aws}");
         let awa = status.apparent_wind_angle_deg.unwrap();
         assert!(awa < 0.1 || awa > 359.9, "AWA {awa}");
+    }
+
+    /// Apparent wind sample whose PGN 130306 byte 7 is `status` (0xE8 = corrected, tag 0xE).
+    fn wind_with_status(status: u8) -> WindData {
+        WindData::from_bytes(&[0, 0xB4, 0x01, 0xAC, 0x58, 0x02, 0x64, status]).unwrap()
+    }
+
+    fn status_with_wind_statuses(statuses: &[u8]) -> VesselStatus {
+        let mut monitor = VesselMonitor::default();
+        for i in 0..10 {
+            let position_msg = PositionRapidUpdate { pgn: 129025, latitude: 45.0, longitude: -122.0 };
+            monitor.process_position(&position_msg, Instant::now() + Duration::from_millis(i));
+        }
+        for &status in statuses {
+            monitor.process_wind(&wind_with_status(status), Instant::now());
+        }
+        monitor.status_report_ready = true;
+        monitor.generate_status(Instant::now()).unwrap()
+    }
+
+    #[test]
+    fn test_report_carries_majority_correction_tag() {
+        let status = status_with_wind_statuses(&[0xE8, 0xE8, 0xE8, 0x00, 0x00]);
+        assert_eq!(status.wind_correction_tag, Some(0x0E));
+        assert_eq!(status.wind_correction_table_id, None);
+
+        let status = status_with_wind_statuses(&[0xE8, 0xE8, 0x00, 0x00]);
+        assert_eq!(status.wind_correction_tag, None);
+
+        let status = status_with_wind_statuses(&[]);
+        assert_eq!(status.wind_correction_tag, None);
     }
 
     #[test]

@@ -35,8 +35,8 @@ impl VesselDatabase {
 
         tx.exec_drop(
             r"INSERT INTO vessel_status
-                (timestamp, latitude, longitude, average_speed_kn, max_speed_kn, is_moored, engine_on, total_distance_nm, total_time_ms, average_wind_speed_kn, average_wind_angle_deg, average_apparent_wind_speed_kn, average_apparent_wind_angle_deg, cog_deg, average_heading_deg)
-                VALUES (:timestamp, :latitude, :longitude, :avg_speed, :max_speed, :is_moored, :engine_on, :total_distance, :total_time, :avg_wind_speed, :avg_wind_angle, :avg_app_wind_speed, :avg_app_wind_angle, :cog_deg, :avg_heading_deg)",
+                (timestamp, latitude, longitude, average_speed_kn, max_speed_kn, is_moored, engine_on, total_distance_nm, total_time_ms, average_wind_speed_kn, average_wind_angle_deg, average_apparent_wind_speed_kn, average_apparent_wind_angle_deg, cog_deg, average_heading_deg, wind_correction_table_id)
+                VALUES (:timestamp, :latitude, :longitude, :avg_speed, :max_speed, :is_moored, :engine_on, :total_distance, :total_time, :avg_wind_speed, :avg_wind_angle, :avg_app_wind_speed, :avg_app_wind_angle, :cog_deg, :avg_heading_deg, :wind_correction_table_id)",
             params! {
                 "timestamp" => timestamp.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
                 "latitude" => status_op.position.latitude,
@@ -53,6 +53,7 @@ impl VesselDatabase {
                 "avg_app_wind_angle" => status_op.apparent_wind_angle_deg,
                 "cog_deg" => status_op.cog_deg,
                 "avg_heading_deg" => status_op.average_heading_deg,
+                "wind_correction_table_id" => status_op.wind_correction_table_id,
             },
         )?;
 
@@ -327,6 +328,7 @@ impl VesselDatabase {
                 apparent_wind_angle_deg,
                 cog_deg,
                 average_heading_deg,
+                wind_correction_table_id: None,
             }))
         } else {
             Ok(None)
@@ -378,6 +380,28 @@ mod tests {
             apparent_wind_angle_deg: None,
             cog_deg: Some(90.0),
             average_heading_deg: Some(92.0),
+            wind_correction_table_id: None,
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn status_writes_wind_correction_table_id() {
+        let db = setup_db();
+        for table_id in [Some(0x5330A1DE_u32), None] {
+            let mut op = make_status_op();
+            op.timestamp += Duration::from_secs(if table_id.is_some() { 0 } else { 30 });
+            op.wind_correction_table_id = table_id;
+            db.insert_status_and_trip(&op, &TripOperation::None).unwrap();
+            let ts = chrono::DateTime::<chrono::Utc>::from(dirty_instant_to_systemtime(op.timestamp));
+            let mut conn = db.pool.get_conn().unwrap();
+            let stored: Option<Option<u32>> = conn
+                .exec_first(
+                    "SELECT wind_correction_table_id FROM vessel_status WHERE timestamp = :ts",
+                    params! { "ts" => ts.format("%Y-%m-%d %H:%M:%S%.3f").to_string() },
+                )
+                .unwrap();
+            assert_eq!(stored, Some(table_id));
         }
     }
 
@@ -572,6 +596,7 @@ mod tests {
             apparent_wind_angle_deg: None,
             cog_deg: None,
             average_heading_deg: None,
+            wind_correction_table_id: None,
         };
         let trip = Trip {
             id: Some(trip_id as i64),

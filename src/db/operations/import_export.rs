@@ -68,6 +68,23 @@ struct ExportVesselStatus {
     cog_deg: Option<f64>,
     #[serde(rename = "hdg")]
     average_heading_deg: Option<f64>,
+    /// Wind correction table that corrected this row's wind; omitted for raw wind.
+    #[serde(rename = "wct", skip_serializing_if = "Option::is_none")]
+    wind_correction_table_id: Option<u32>,
+}
+
+/// A wind correction table version referenced by the trip's rows.
+#[derive(serde::Serialize)]
+struct ExportWindCorrectionTable {
+    #[serde(rename = "id")]
+    table_id: u32,
+    /// The earliest `first_seen` of this table on the exporting side.
+    #[serde(rename = "seen")]
+    first_seen: String,
+    #[serde(rename = "en")]
+    enabled: bool,
+    /// `rows_json` as stored, embedded as JSON (not a string).
+    rows: serde_json::Value,
 }
 
 #[derive(serde::Serialize)]
@@ -100,6 +117,9 @@ struct ExportData {
     vessel_statuses: Vec<ExportVesselStatus>,
     #[serde(rename = "em")]
     environmental_metrics: Vec<ExportEnvMetric>,
+    /// The correction tables the rows' `wct` ids refer to; omitted when the trip has none.
+    #[serde(rename = "wct", skip_serializing_if = "Vec::is_empty")]
+    wind_correction_tables: Vec<ExportWindCorrectionTable>,
     #[serde(rename = "meta")]
     export_metadata: ExportMetadata,
 }
@@ -183,7 +203,8 @@ impl VesselDatabase {
                              is_moored, engine_on, total_distance_nm, total_time_ms,
                              average_wind_speed_kn, average_wind_angle_deg, cog_deg,
                              average_heading_deg,
-                             average_apparent_wind_speed_kn, average_apparent_wind_angle_deg
+                             average_apparent_wind_speed_kn, average_apparent_wind_angle_deg,
+                             wind_correction_table_id
                      FROM vessel_status
                      WHERE timestamp >= :start_ts AND timestamp <= :end_ts
                      ORDER BY timestamp ASC",
@@ -232,7 +253,42 @@ impl VesselDatabase {
                 average_heading_deg:    row.get_opt(12).and_then(|v| v.ok()).flatten(),
                 average_apparent_wind_speed_kn:  row.get_opt(13).and_then(|v| v.ok()).flatten(),
                 average_apparent_wind_angle_deg: row.get_opt(14).and_then(|v| v.ok()).flatten(),
+                wind_correction_table_id: row.get_opt(15).and_then(|v| v.ok()).flatten(),
             });
+        }
+
+        // The correction tables the rows refer to (a handful at most per trip). Equal
+        // table_ids have equal content (it is a content CRC); the earliest version is exported.
+        let mut table_ids: Vec<u32> = vessel_statuses
+            .iter()
+            .filter_map(|v| v.wind_correction_table_id)
+            .collect();
+        table_ids.sort_unstable();
+        table_ids.dedup();
+        let mut wind_correction_tables = Vec::with_capacity(table_ids.len());
+        if !table_ids.is_empty() {
+            let mut conn = self.pool.get_conn()?;
+            for table_id in table_ids {
+                let row: Option<(mysql::Value, bool, String)> = conn.exec_first(
+                    "SELECT first_seen, enabled, rows_json FROM wind_correction_table
+                     WHERE table_id = :table_id ORDER BY first_seen ASC, id ASC LIMIT 1",
+                    params! { "table_id" => table_id },
+                )?;
+                match row {
+                    Some((first_seen, enabled, rows_json)) => {
+                        wind_correction_tables.push(ExportWindCorrectionTable {
+                            table_id,
+                            first_seen: mysql_datetime_to_iso(&first_seen)?,
+                            enabled,
+                            rows: serde_json::from_str(&rows_json)?,
+                        })
+                    }
+                    None => tracing::warn!(
+                        "Export of trip {}: wind correction table {:08X} is referenced but not stored",
+                        trip_id, table_id
+                    ),
+                }
+            }
         }
 
         let mut env_metrics: Vec<ExportEnvMetric> = Vec::with_capacity(env_rows.len());
@@ -264,6 +320,7 @@ impl VesselDatabase {
             },
             vessel_statuses,
             environmental_metrics: env_metrics,
+            wind_correction_tables,
             export_metadata: ExportMetadata {
                 generated_at: chrono::Utc::now().to_rfc3339(),
                 trip_id,
@@ -303,6 +360,7 @@ impl VesselDatabase {
         let trip = &json["trip"];
         let vessel_statuses = &json["vs"];
         let env_metrics = &json["em"];
+        let wind_correction_tables = &json["wct"];
         
         let description = trip["desc"].as_str()
             .ok_or(AppError::Database("Missing or invalid trip.desc".to_string()))?;
@@ -406,6 +464,36 @@ impl VesselDatabase {
         )?;
         
         let new_trip_id = tx.last_insert_id().ok_or(AppError::Database("Failed to get inserted trip ID".to_string()))? as i64;
+
+        // Correction tables the trip's rows refer to: add the ones this database lacks. Equal
+        // table_ids have equal content, so an existing one is kept as it is.
+        if let Some(tables) = wind_correction_tables.as_array() {
+            for table in tables {
+                let table_id = table["id"].as_u64()
+                    .and_then(|id| u32::try_from(id).ok())
+                    .ok_or(AppError::Database("Missing or invalid wct.id".to_string()))?;
+                let seen = table["seen"].as_str()
+                    .ok_or(AppError::Database("Missing wct.seen".to_string()))?;
+                let first_seen = chrono::DateTime::parse_from_rfc3339(seen)?
+                    .format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+                let enabled = table["en"].as_bool()
+                    .ok_or(AppError::Database("Missing wct.en".to_string()))?;
+                if !table["rows"].is_array() {
+                    return Err(AppError::Database("Missing or invalid wct.rows".to_string()));
+                }
+                tx.exec_drop(
+                    "INSERT INTO wind_correction_table (first_seen, table_id, enabled, rows_json)
+                     SELECT :first_seen, :table_id, :enabled, :rows_json FROM DUAL
+                     WHERE NOT EXISTS (SELECT 1 FROM wind_correction_table WHERE table_id = :table_id)",
+                    params! {
+                        "first_seen" => first_seen,
+                        "table_id" => table_id,
+                        "enabled" => enabled,
+                        "rows_json" => table["rows"].to_string(),
+                    },
+                )?;
+            }
+        }
         
         // Insert vessel statuses using bulk multi-row INSERT (500 rows per statement)
         let mut imported_status_count = 0usize;
@@ -428,6 +516,7 @@ impl VesselDatabase {
                 hdg: Option<f64>,
                 app_wind_spd: Option<f64>,
                 app_wind_ang: Option<f64>,
+                wct: Option<u32>,
             }
 
             let mut vs_rows: Vec<VsRow> = Vec::with_capacity(statuses.len());
@@ -459,17 +548,18 @@ impl VesselDatabase {
                     hdg: status["hdg"].as_f64(),
                     app_wind_spd: status["aws"].as_f64().map(storable_speed_kn),
                     app_wind_ang: status["awa"].as_f64(),
+                    wct: status["wct"].as_u64().and_then(|id| u32::try_from(id).ok()),
                 });
             }
 
             const VS_BATCH: usize = 500;
             for chunk in vs_rows.chunks(VS_BATCH) {
                 let placeholders = chunk.iter()
-                    .map(|_| "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+                    .map(|_| "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
                     .collect::<Vec<_>>()
                     .join(",");
                 let sql = format!(
-                    "INSERT INTO vessel_status (timestamp, latitude, longitude, average_speed_kn, max_speed_kn, is_moored, engine_on, total_distance_nm, total_time_ms, average_wind_speed_kn, average_wind_angle_deg, cog_deg, average_heading_deg, average_apparent_wind_speed_kn, average_apparent_wind_angle_deg) VALUES {}",
+                    "INSERT INTO vessel_status (timestamp, latitude, longitude, average_speed_kn, max_speed_kn, is_moored, engine_on, total_distance_nm, total_time_ms, average_wind_speed_kn, average_wind_angle_deg, cog_deg, average_heading_deg, average_apparent_wind_speed_kn, average_apparent_wind_angle_deg, wind_correction_table_id) VALUES {}",
                     placeholders
                 );
                 let flat: Vec<mysql::Value> = chunk.iter().flat_map(|r| {
@@ -489,6 +579,7 @@ impl VesselDatabase {
                         mysql::Value::from(r.hdg),
                         mysql::Value::from(r.app_wind_spd),
                         mysql::Value::from(r.app_wind_ang),
+                        mysql::Value::from(r.wct),
                     ]
                 }).collect();
                 tx.exec_drop(sql, flat)?;
@@ -640,6 +731,133 @@ mod tests {
         assert_eq!(row.5, 60_000, "total_time_upwind");
         assert_eq!(row.6, 60_000, "total_time_reaching");
         assert_eq!(row.7, 30_000, "total_time_running");
+    }
+
+    const TABLE_A: u32 = 0x5330A1DE;
+    const TABLE_B: u32 = 0x41D912FF;
+
+    /// A synced trip with one corrected row (table A), one raw row, and table A's content.
+    fn corrected_trip_json() -> String {
+        trip_json(true)
+    }
+
+    /// The same trip; with `corrected == false` neither the rows nor the payload carry `wct`.
+    fn trip_json(corrected: bool) -> String {
+        let json = format!(
+            r#"{{
+            "trip": {{
+                "desc": "Corrected wind", "start": "2026-12-01T10:00:00.000Z",
+                "end": "2026-12-01T10:05:00.000Z", "dist_sail": 0.0, "dist_motor": 0.0,
+                "t_sail": 0, "t_motor": 0, "t_moor": 0,
+                "uuid": "cccccccc-1111-2222-3333-444444444444", "ver": 3
+            }},
+            "vs": [
+                {{"ts":"2026-12-01T10:00:00.000Z","lat":43.0,"lon":11.0,"sog":6.0,"sog_max":6.5,
+                  "moor":false,"eng":0,"dist":0.1,"dur":30000,"aws":12.0,"awa":40.0,"wct":{a}}},
+                {{"ts":"2026-12-01T10:00:30.000Z","lat":43.0,"lon":11.0,"sog":6.0,"sog_max":6.5,
+                  "moor":false,"eng":0,"dist":0.1,"dur":30000,"aws":12.0,"awa":40.0}}
+            ],
+            "em": [],
+            "wct": [
+                {{"id":{a},"seen":"2026-11-30T08:00:00.000Z","en":true,
+                  "rows":[{{"tws_kn":6.0,"anchors":[{{"angle_deg":45,"da_deg":-6.0,"ds_kn":0.0}},
+                    {{"angle_deg":95,"da_deg":-4.0,"ds_kn":0.0}},{{"angle_deg":150,"da_deg":-2.0,"ds_kn":0.0}}]}}]}}
+            ]
+        }}"#,
+            a = TABLE_A
+        );
+        if corrected {
+            return json;
+        }
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v.as_object_mut().unwrap().remove("wct");
+        for row in v["vs"].as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("wct");
+        }
+        v.to_string()
+    }
+
+    fn stored_table_ids(conn: &mut mysql::PooledConn) -> Vec<u32> {
+        conn.query("SELECT table_id FROM wind_correction_table ORDER BY id").unwrap()
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn import_stores_wind_correction_ids_and_missing_tables_once() {
+        let db = setup_db();
+        db.import_trip(&corrected_trip_json(), true).expect("first import");
+        db.import_trip(&corrected_trip_json(), true).expect("re-import (sync replace)");
+
+        let mut conn = db.pool.get_conn().unwrap();
+        let ids: Vec<Option<u32>> = conn
+            .query("SELECT wind_correction_table_id FROM vessel_status ORDER BY timestamp")
+            .unwrap();
+        assert_eq!(ids, vec![Some(TABLE_A), None]);
+        assert_eq!(stored_table_ids(&mut conn), vec![TABLE_A], "table stored once");
+        let (seen, enabled, da): (String, bool, f64) = conn
+            .query_first(
+                "SELECT CAST(first_seen AS CHAR), enabled,
+                        JSON_EXTRACT(rows_json, '$[0].anchors[1].da_deg')
+                 FROM wind_correction_table",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(seen, "2026-11-30 08:00:00.000");
+        assert!(enabled);
+        assert_eq!(da, -4.0);
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn import_keeps_a_table_the_target_already_has() {
+        let db = setup_db();
+        let mut conn = db.pool.get_conn().unwrap();
+        conn.exec_drop(
+            "INSERT INTO wind_correction_table (first_seen, table_id, enabled, rows_json)
+             VALUES ('2026-11-01 00:00:00.000', :id, 1, '[]')",
+            params! { "id" => TABLE_A },
+        )
+        .unwrap();
+        db.import_trip(&corrected_trip_json(), true).expect("import");
+        let seen: Vec<String> = conn
+            .query("SELECT CAST(first_seen AS CHAR) FROM wind_correction_table")
+            .unwrap();
+        assert_eq!(seen, vec!["2026-11-01 00:00:00.000".to_string()]);
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn export_carries_wind_correction_ids_and_only_the_tables_used() {
+        let db = setup_db();
+        let trip_id = db.import_trip(&corrected_trip_json(), true).expect("import");
+        let mut conn = db.pool.get_conn().unwrap();
+        conn.exec_drop(
+            "INSERT INTO wind_correction_table (first_seen, table_id, enabled, rows_json)
+             VALUES ('2026-12-02 00:00:00.000', :id, 0, '[]')",
+            params! { "id" => TABLE_B },
+        )
+        .unwrap();
+
+        let v: serde_json::Value =
+            serde_json::from_str(&db.export_trip_to_string(trip_id).unwrap()).unwrap();
+        assert_eq!(v["vs"][0]["wct"], TABLE_A);
+        assert!(v["vs"][1].get("wct").is_none(), "raw rows carry no wct");
+        let tables = v["wct"].as_array().expect("wct tables");
+        assert_eq!(tables.len(), 1, "only the tables the trip's rows use");
+        assert_eq!(tables[0]["id"], TABLE_A);
+        assert_eq!(tables[0]["en"], true);
+        assert_eq!(tables[0]["seen"], "2026-11-30T08:00:00.000Z");
+        assert_eq!(tables[0]["rows"][0]["anchors"][2]["da_deg"], -2.0);
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn export_of_a_raw_trip_has_no_wct() {
+        let db = setup_db();
+        let trip_id = db.import_trip(&trip_json(false), true).expect("import");
+        let v: serde_json::Value =
+            serde_json::from_str(&db.export_trip_to_string(trip_id).unwrap()).unwrap();
+        assert!(v.get("wct").is_none());
     }
 
     #[test]
