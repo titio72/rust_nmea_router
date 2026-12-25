@@ -184,12 +184,12 @@ A board using an external MCP3202 ADC has been designed but is **not installed**
    \|TWA\| bins, since the TWS and point-of-sail mix differs from trip to trip.
 3. **Fix `calculate_true_wind()`** to resolve boat speed along its real direction
    (leeway/COG angle) or to use speed through water if a log is fitted.
-4. **Consider an AWA correction**, applied to the apparent angle, either in the
-   firmware or at the router's `calculate_true_wind` call sites. On the baseline
-   the best candidate is `ε = 5.0° + 1.9°·(10/AWS)²` (see the prototype above). Refit
-   it on post-swap data if the new ADC changes the picture. After applying it, the
-   gap should go to zero in this same measurement. Any change to how true wind is
-   computed also changes the stored data, so record the deploy date and keep it
-   apart from the hardware-swap date.
+4. **AWA correction.** Applied in the `n2k_wind` firmware, directly on apparent wind,
+   from a table indexed by AWS and AWA (firmware design
+   `docs/superpowers/specs/2026-12-25-apparent-wind-correction-design.md` in `n2k_wind`).
+   The starting table follows `ε = 5.0° + 1.9°·(10/AWS)²` (see the prototype above).
+   Refit it on post-swap data: after applying it, the gap should go to zero in this same
+   measurement. Record the date the correction is switched on, and keep it apart from the
+   hardware-swap date.
 5. **Persist calibration quality.** `ellipse` and the raw sin/cos channels never
    reach the DB, so ADC or calibration problems cannot be seen from the router.

@@ -8,14 +8,14 @@ use serde_json::json;
 use std::error::Error;
 
 /// The table's rows as stored in `wind_correction_table.rows_json`:
-/// `[{"tws_kn", "anchors": [{"angle_deg", "da_deg", "ds_kn"} x3]}]`.
+/// `[{"aws_kn", "anchors": [{"angle_deg", "da_deg", "ds_kn"} x3]}]`.
 pub fn correction_rows_json(table: &WindCorrectionTable) -> String {
     let rows: Vec<serde_json::Value> = table
         .rows
         .iter()
         .map(|row| {
             json!({
-                "tws_kn": row.tws_kn,
+                "aws_kn": row.aws_kn,
                 "anchors": row.anchors.iter().map(|a| json!({
                     "angle_deg": a.angle_deg,
                     "da_deg": a.da_deg,
@@ -64,10 +64,10 @@ mod tests {
     use crate::db::test_helpers::setup_db;
     use mysql::prelude::Queryable;
 
-    const A: u32 = 0x5330A1DE;
-    const GOLDEN_HEX: &str = "FE9F0101DEA1305301023C002DC4FF00005FD8FF000096ECFF0000640028DDFF00005FF6FF00009614000500";
+    const A: u32 = 0xA2A00EB5;
+    const GOLDEN_HEX: &str = "FE9F0102B50EA0A203023C002DC4FF00005FD8FF000096ECFF0000640028DDFF00005FF6FF00009614000500";
 
-    /// The firmware's shared golden table (`n2k_wind/test/vectors/wind_correction_v1.json`).
+    /// The firmware's shared golden table (`n2k_wind/test/vectors/wind_correction_v2.json`).
     fn golden() -> WindCorrectionTable {
         let bytes: Vec<u8> = (0..GOLDEN_HEX.len())
             .step_by(2)
@@ -83,7 +83,8 @@ mod tests {
     #[test]
     fn rows_json_shape() {
         let v: serde_json::Value = serde_json::from_str(&correction_rows_json(&golden())).unwrap();
-        assert_eq!(v[0]["tws_kn"], 6.0);
+        assert_eq!(v[0]["aws_kn"], 6.0);
+        assert!(v[0].get("tws_kn").is_none());
         assert_eq!(
             v[1]["anchors"][2],
             serde_json::json!({"angle_deg": 150, "da_deg": 2.0, "ds_kn": 0.5})

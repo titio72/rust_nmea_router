@@ -1222,7 +1222,7 @@ CREATE TABLE IF NOT EXISTS wind_correction_table (
     first_seen DATETIME(3) NOT NULL COMMENT 'UTC time of the broadcast that introduced this version',
     table_id INT UNSIGNED NOT NULL COMMENT 'CRC-32 from PGN 130900',
     enabled BOOLEAN NOT NULL,
-    rows_json JSON NOT NULL COMMENT '[{tws_kn, anchors:[{angle_deg, da_deg, ds_kn} x3]}]',
+    rows_json JSON NOT NULL COMMENT '[{aws_kn, anchors:[{angle_deg, da_deg, ds_kn} x3]}]',
     INDEX idx_table_id (table_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 COMMENT='History of masthead wind correction tables; one row per change';

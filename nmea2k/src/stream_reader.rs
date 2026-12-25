@@ -268,7 +268,7 @@ mod tests {
     /// must be reassembled before decoding. Payload: the firmware's shared golden vector.
     #[test]
     fn test_fast_packet_pgn130900_correction_table() {
-        let hex = "FE9F0101DEA1305301023C002DC4FF00005FD8FF000096ECFF0000640028DDFF00005FF6FF00009614000500";
+        let hex = "FE9F0102B50EA0A203023C002DC4FF00005FD8FF000096ECFF0000640028DDFF00005FF6FF00009614000500";
         let payload: Vec<u8> = (0..hex.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
@@ -282,7 +282,7 @@ mod tests {
             assembled = reader.process_frame(can_id, f);
         }
         match assembled.expect("last frame should complete the message").message {
-            N2kMessage::WindCorrectionTable(t) => assert_eq!(t.table_id, 0x5330A1DE),
+            N2kMessage::WindCorrectionTable(t) => assert_eq!(t.table_id, 0xA2A00EB5),
             other => panic!("expected WindCorrectionTable, got {:?}", other),
         }
     }

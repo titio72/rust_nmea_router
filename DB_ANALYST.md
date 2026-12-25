@@ -61,13 +61,16 @@ to vessel_status and environmental_data manually.
   correction table that corrected this row's wind; **NULL = raw (uncorrected) wind**. A row counts as
   corrected when more than half its wind samples were. All rows before December 2026 are NULL, i.e. raw.
   The wind columns hold the *corrected* values when this is set; raw wind is recovered offline from them
-  plus the table and `average_speed_kn` (SOG). See AGENTS.md §Wind correction table.
+  plus the table, by solving `raw + correction(raw) = stored` on AWA and AWS (no boat speed needed).
+  See AGENTS.md §Wind correction table.
 
 ### wind_correction_table
 - History of the correction tables the masthead sensor broadcast (PGN 130900): one row per change,
   including a switch back to an earlier table, so the same `table_id` can appear several times.
 - Columns: `first_seen` (UTC), `table_id`, `enabled`, `rows_json`
-  (`[{"tws_kn", "anchors": [{"angle_deg", "da_deg", "ds_kn"} x3]}]`; dA in degrees, positive widens |TWA|; dS in knots).
+  (`[{"aws_kn", "anchors": [{"angle_deg", "da_deg", "ds_kn"} x3]}]`; anchors are apparent wind angles;
+  dA in degrees, positive widens |AWA|; dS in knots). Rows with a `tws_kn` key come from bench tests of
+  the older true-wind format and never corrected sailing data.
 - The version that applied to a `vessel_status` row is the newest row with the same `table_id` and
   `first_seen <=` the row's timestamp. Contents are identical for equal `table_id`s (it is a content CRC),
   so for the table's content any row with that id will do:

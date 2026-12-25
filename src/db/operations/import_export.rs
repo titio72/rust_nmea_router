@@ -760,7 +760,7 @@ mod tests {
             "em": [],
             "wct": [
                 {{"id":{a},"seen":"2026-11-30T08:00:00.000Z","en":true,
-                  "rows":[{{"tws_kn":6.0,"anchors":[{{"angle_deg":45,"da_deg":-6.0,"ds_kn":0.0}},
+                  "rows":[{{"aws_kn":6.0,"anchors":[{{"angle_deg":45,"da_deg":-6.0,"ds_kn":0.0}},
                     {{"angle_deg":95,"da_deg":-4.0,"ds_kn":0.0}},{{"angle_deg":150,"da_deg":-2.0,"ds_kn":0.0}}]}}]}}
             ]
         }}"#,
@@ -848,6 +848,17 @@ mod tests {
         assert_eq!(tables[0]["en"], true);
         assert_eq!(tables[0]["seen"], "2026-11-30T08:00:00.000Z");
         assert_eq!(tables[0]["rows"][0]["anchors"][2]["da_deg"], -2.0);
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn apparent_wind_rows_survive_import_and_export() {
+        let db = setup_db();
+        let trip_id = db.import_trip(&corrected_trip_json(), true).expect("import");
+        let v: serde_json::Value =
+            serde_json::from_str(&db.export_trip_to_string(trip_id).unwrap()).unwrap();
+        assert_eq!(v["wct"][0]["rows"][0]["aws_kn"], 6.0);
+        assert!(v["wct"][0]["rows"][0].get("tws_kn").is_none());
     }
 
     #[test]
