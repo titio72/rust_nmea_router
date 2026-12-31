@@ -3065,7 +3065,7 @@
                     const d = (pt.latitude - ll.lat) ** 2 + (pt.longitude - ll.lng) ** 2;
                     if (d < minD) { minD = d; nearest = pt; }
                 }
-                const time    = nearest.timestamp ? formatTime(nearest.timestamp) : 'N/A';
+                const time    = nearest.timestamp ? formatDate(nearest.timestamp) + ' ' + formatTime(nearest.timestamp) : 'N/A';
                 const speed   = nearest.avg_speed_kn != null ? nearest.avg_speed_kn.toFixed(1) + ' kn' : 'N/A';
                 const heading = nearest.average_heading_deg != null ? nearest.average_heading_deg.toFixed(0) + '°' : 'N/A';
                 const wind    = nearest.average_wind_speed_kn != null ? nearest.average_wind_speed_kn.toFixed(1) + ' kn' : 'N/A';
