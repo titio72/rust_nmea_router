@@ -1846,6 +1846,37 @@
             }
         }
 
+        // Last recorded boat position, read once at page load. Clicks go through to the map,
+        // so in route mode clicking the boat places a waypoint on it.
+        async function loadBoatMarker() {
+            try {
+                const resp = await fetch('/api/last_position');
+                const pos = (await resp.json()).data;
+                if (!pos) return;
+                const heading = pos.average_heading_deg;
+                const shape = heading == null
+                    ? '<circle r="8"/>'
+                    : `<path transform="rotate(${heading})" d="M 0,-14 C 7,-6 7,4 5,12 L -5,12 C -7,4 -7,-6 0,-14 z"/>`;
+                L.marker([pos.latitude, pos.longitude], {
+                    icon: L.divIcon({
+                        html: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 32 32" width="32" height="32" ' +
+                              `fill="#e74c3c" stroke="#fff" stroke-width="2">${shape}</svg>`,
+                        iconSize: [32, 32],
+                        iconAnchor: [16, 16],
+                        className: ''
+                    }),
+                    bubblingMouseEvents: true,
+                    zIndexOffset: 1000
+                }).addTo(planMap).bindTooltip(
+                    `<strong>Boat${pos.moored ? ' (moored)' : ''}</strong><br>` +
+                    `Last position: ${new Date(pos.timestamp).toLocaleString('en-GB', { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' })} UTC`,
+                    { direction: 'top', offset: [0, -14] }
+                );
+            } catch (err) {
+                console.error('Failed to load boat position', err);
+            }
+        }
+
         let forecastStatusInterval = null;
 
         async function updateForecastStatus() {
@@ -1893,6 +1924,7 @@
         window.addEventListener('load', () => {
             requestAnimationFrame(() => {
                 loadPlanAreas();
+                loadBoatMarker();
                 updateForecastStatus();
                 if (forecastStatusInterval) clearInterval(forecastStatusInterval);
                 forecastStatusInterval = setInterval(updateForecastStatus, 60000);

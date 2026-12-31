@@ -17,7 +17,7 @@ pub use types::{
     VesselDatabase, VesselStatusOperation, TripOperation, HealthCheckManager,
     is_connection_error,
     // Response types
-    TripSummary, TrackPoint, WebMetricData, MultiMetricData, SpeedDistributionData, WindStatisticsData,
+    TripSummary, TrackPoint, LastPosition, WebMetricData, MultiMetricData, SpeedDistributionData, WindStatisticsData,
     TwaDistributionData, CompassDeviationBucket,
     TripLegsData, HeatmapData, MonthlyStatistics, NavAnalysisRow,
 };

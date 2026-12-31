@@ -1,8 +1,8 @@
 use crate::db::types::{
     format_duration_ms, CompassDeviationBucket, FastestSegment, HeatmapData, HeatmapDay,
-    MonthlyStatistic, MonthlyStatistics, MultiMetricData, NavAnalysisRow, SpeedDistributionData,
-    TrackPoint, TripLeg, TripLegsData, TripSummary, TwaDistributionData, VesselDatabase,
-    WebMetricData, WindStatisticsData,
+    LastPosition, MonthlyStatistic, MonthlyStatistics, MultiMetricData, NavAnalysisRow,
+    SpeedDistributionData, TrackPoint, TripLeg, TripLegsData, TripSummary, TwaDistributionData,
+    VesselDatabase, WebMetricData, WindStatisticsData,
 };
 use crate::error::AppError;
 use crate::utilities::haversine_distance_nm;
@@ -935,6 +935,31 @@ impl VesselDatabase {
 
         log_timing("fetch_track", "downsample", t_downsample, Some(track.len()));
         Ok(track)
+    }
+
+    /// Fetch the most recent stored vessel position, or `None` when no row has a position fix
+    pub fn fetch_last_position(&self) -> Result<Option<LastPosition>, AppError> {
+        let mut conn = self.pool.get_conn()?;
+        let row: Option<mysql::Row> = conn.query_first(
+            "SELECT DATE_FORMAT(timestamp, '%Y-%m-%dT%H:%i:%S.000Z') as timestamp,
+                    latitude, longitude, is_moored, average_heading_deg
+             FROM vessel_status
+             WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+             ORDER BY vessel_status.timestamp DESC
+             LIMIT 1",
+        )?;
+
+        Ok(row.and_then(|row| {
+            Some(LastPosition {
+                timestamp: row.get_opt::<String, _>("timestamp")?.ok()?,
+                latitude: row.get_opt::<f64, _>("latitude")?.ok()?,
+                longitude: row.get_opt::<f64, _>("longitude")?.ok()?,
+                moored: row.get_opt::<bool, _>("is_moored")?.ok()?,
+                average_heading_deg: row
+                    .get_opt::<f64, _>("average_heading_deg")
+                    .and_then(|v| v.ok()),
+            })
+        }))
     }
 
     /// Fetch environmental metrics by metric_id with optional trip_id or date range

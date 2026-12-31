@@ -259,6 +259,7 @@ Key endpoint groups:
 |---|---|
 | `/api/trips` | List, fetch, update, delete trips; import/export |
 | `/api/track` | GPS track points for a trip or date range |
+| `/api/last_position` | Most recent stored vessel position |
 | `/api/metrics` | Environmental time-series data |
 | `/api/speed_distribution` | Speed histogram for a trip |
 | `/api/wind_statistics` | Wind rose / statistics for a trip |

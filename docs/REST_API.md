@@ -170,6 +170,30 @@ curl "http://localhost:8080/api/track?start=2026-02-01T00:00:00Z&end=2026-02-03T
 
 ---
 
+### Get Last Position
+
+Most recent stored vessel position, used by the boat marker on `plan.html`. It is read from the database, so it is as fresh as the last vessel status report (30 s underway, 30 min moored).
+
+**Endpoint**: `GET /api/last_position`
+
+**Response** (`data` is `null` when no position has been recorded):
+```json
+{
+  "status": "ok",
+  "data": {
+    "timestamp": "2026-02-01T08:00:30.000Z",
+    "latitude": 45.5231,
+    "longitude": 12.3456,
+    "moored": true,
+    "average_heading_deg": 180.5
+  }
+}
+```
+
+`average_heading_deg` can be `null`.
+
+---
+
 ### Get Speed Distribution
 
 Distance sailed and motored per speed bucket (0.5 kn buckets).

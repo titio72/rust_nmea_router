@@ -114,6 +114,16 @@ pub struct TrackPoint {
     pub polar_ratio: Option<f64>,
 }
 
+/// Most recent stored vessel position.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LastPosition {
+    pub timestamp: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub moored: bool,
+    pub average_heading_deg: Option<f64>,
+}
+
 #[derive(Debug, serde::Serialize)]
 pub struct WebMetricData {
     pub timestamp: String,

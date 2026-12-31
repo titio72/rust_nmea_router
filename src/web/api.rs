@@ -29,9 +29,9 @@ use crate::db::operations::sync::{
     SyncResult,
 };
 use crate::db::{
-    CompassDeviationBucket, HeatmapData, MultiMetricData, NavAnalysisRow, SpeedDistributionData,
-    TrackPoint, TripLegsData, TripSummary, TwaDistributionData, VesselDatabase, WebMetricData,
-    WindStatisticsData,
+    CompassDeviationBucket, HeatmapData, LastPosition, MultiMetricData, NavAnalysisRow,
+    SpeedDistributionData, TrackPoint, TripLegsData, TripSummary, TwaDistributionData,
+    VesselDatabase, WebMetricData, WindStatisticsData,
 };
 use crate::web::auth::JwtSecret;
 use crate::web::broadcast_manager::SignalKBroadcastChannels;
@@ -497,6 +497,19 @@ pub async fn get_track(
                 error!(?bt, "Backtrace for error");
                 Ok(Json(ApiResponse::error(e.to_string())))
             }
+        }
+    }
+}
+
+/// Most recent stored vessel position; `data` is null when none has been recorded.
+pub async fn get_last_position(
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<Option<LastPosition>>>, StatusCode> {
+    match state.db().fetch_last_position() {
+        Ok(position) => Ok(Json(ApiResponse::ok(position))),
+        Err(e) => {
+            error!(error = %e, "Failed to fetch last position");
+            Ok(Json(ApiResponse::error(e.to_string())))
         }
     }
 }
@@ -2264,6 +2277,7 @@ pub fn create_api_router(state: AppState) -> Router {
         .route("/trip", get(get_trip))
         .route("/trip_by_uuid", get(get_trip_by_uuid))
         .route("/track", get(get_track))
+        .route("/last_position", get(get_last_position))
         .route("/metrics", get(get_metrics))
         .route("/metrics/batch", get(get_metrics_batch))
         .route("/speed_distribution", get(get_speed_distribution))
@@ -3935,6 +3949,55 @@ mod tests {
         assert_eq!(json["data"].as_array().unwrap().len(), 5);
         let lat = json["data"][0]["latitude"].as_f64().unwrap();
         assert!((lat - 51.5).abs() < 0.05, "Expected lat ~51.5, got {}", lat);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn test_get_last_position() {
+        use crate::db::test_helpers::add_test_vessel_status;
+        use crate::utilities::EngineStatus;
+        use std::time::{Duration, SystemTime};
+        let (app, db) = create_clean_test_app();
+        let request = || {
+            axum::http::Request::builder()
+                .uri("/last_position")
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        let (status, json) = call_api(app.clone(), request()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["status"], "ok");
+        assert!(json["data"].is_null());
+
+        // Insert the newest row first: the result must follow the timestamp, not the id.
+        let now = SystemTime::now();
+        for (age_s, lat, heading) in [(0, 43.5, Some(123.0)), (600, 43.0, None)] {
+            add_test_vessel_status(
+                &db.read().unwrap(),
+                now - Duration::from_secs(age_s),
+                lat,
+                10.3,
+                0.0,
+                0.0,
+                None,
+                None,
+                true,
+                EngineStatus::Off,
+                0.0,
+                600000,
+                None,
+                heading,
+            )
+            .unwrap();
+        }
+
+        let (status, json) = call_api(app, request()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!((json["data"]["latitude"].as_f64().unwrap() - 43.5).abs() < 1e-6);
+        assert!((json["data"]["longitude"].as_f64().unwrap() - 10.3).abs() < 1e-6);
+        assert_eq!(json["data"]["moored"], true);
+        assert_eq!(json["data"]["average_heading_deg"], 123.0);
     }
 
     #[tokio::test]
