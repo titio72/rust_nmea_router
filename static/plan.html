@@ -707,7 +707,10 @@
                     const d = degDistNm(targetLat, targetLon, pt.lat, pt.lon);
                     if (d < 0.01) return pt;   // exact match
                     if (d > IDW_MAX_NM) continue;
-                    const w = 1 / (d * d);
+                    // 1/d^4 rather than 1/d^2: areas can have very different point densities, and
+                    // a gentler falloff lets a dense area skew the values in a sparse neighbor.
+                    const d2 = d * d;
+                    const w = 1 / (d2 * d2);
                     sumW += w;
 
                     if (pt.wind_speed_kn != null) { swSpeed += w; svSpeed += pt.wind_speed_kn * w; }
@@ -961,8 +964,9 @@
 
         function showWindPopupAt(latlng) {
             const area = planAreas.find(a => pointInArea(latlng.lat, latlng.lng, a));
-            if (!area) return;
-            const pt = idwInterpolate(latlng.lat, latlng.lng, pointsInArea(lastGridPts, area));
+            if (!area || !pointsInArea(lastGridPts, area).length) return;
+            // All areas' points, like the wind overlay, so the readout matches the shown color.
+            const pt = idwInterpolate(latlng.lat, latlng.lng, lastGridPts);
             if (!pt) return;
             const wind = pt.wind_speed_kn || 0;
             const gust = pt.wind_gust_kn || 0;

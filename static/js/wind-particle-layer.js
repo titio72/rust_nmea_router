@@ -19,8 +19,10 @@ const KN_TO_MS = 0.514444;
 // static-colored background layer (bgCanvas) instead, using windColor() from plan.html.
 const WHITE_RAMP = { '0.0': '#ffffff', '1.0': '#ffffff' };
 
-// Alpha (0-255) of the translucent intensity wash, so map tiles stay visible underneath.
-const INTENSITY_ALPHA = 140;
+// Opacity of the translucent intensity wash, so map tiles stay visible underneath. Applied
+// once to the container shared by all areas' washes (see intensityGroup()), never per area:
+// the washes themselves are opaque, so overlapping areas don't compound their colors.
+const INTENSITY_OPACITY = 0.55;
 
 // windColor() returns an "rgb(r,g,b)" string; parsing it per texel is expensive, so cache
 // the parsed channels per 0.1 kn bucket (the scale is smooth, so the quantization is invisible).
@@ -80,10 +82,10 @@ function rasterizeWindField(pts, texW, texH, bounds, useGust) {
     let any = false;
 
     for (let row = 0; row < texH; row++) {
-        const latT = texH > 1 ? row / (texH - 1) : 0;
+        const latT = (row + 0.5) / texH;   // texel centers, which is where canvas scaling places them
         const lat = bounds.latMax - latT * (bounds.latMax - bounds.latMin);
         for (let col = 0; col < texW; col++) {
-            const lonT = texW > 1 ? col / (texW - 1) : 0;
+            const lonT = (col + 0.5) / texW;
             const lon = bounds.lonMin + lonT * (bounds.lonMax - bounds.lonMin);
             const pt = idwInterpolateIndexed(lat, lon, index);
 
@@ -128,7 +130,7 @@ function rasterizeWindField(pts, texW, texH, bounds, useGust) {
             intensityBytes[i * 4] = r;
             intensityBytes[i * 4 + 1] = g;
             intensityBytes[i * 4 + 2] = b;
-            intensityBytes[i * 4 + 3] = INTENSITY_ALPHA;
+            intensityBytes[i * 4 + 3] = 255;
         }
     }
 
@@ -136,6 +138,19 @@ function rasterizeWindField(pts, texW, texH, bounds, useGust) {
         vector: { image: new ImageData(vectorBytes, texW, texH), width: texW, height: texH, uMin, uMax, vMin, vMax },
         intensity: new ImageData(intensityBytes, texW, texH),
     };
+}
+
+// The container holding every area's intensity canvas on this map, created on first use.
+function intensityGroup(map) {
+    const pane = map.getPanes().overlayPane;
+    let group = pane.querySelector('.wind-intensity-group');
+    if (!group) {
+        group = L.DomUtil.create('div', 'wind-intensity-group', pane);
+        group.style.position = 'absolute';
+        group.style.pointerEvents = 'none';
+        group.style.opacity = INTENSITY_OPACITY;
+    }
+    return group;
 }
 
 const activeWindLayers = new Set();
@@ -149,6 +164,20 @@ const activeWindLayers = new Set();
 const TEX_PER_GRID_STEP = 2;
 const TEX_MIN_SIDE = 8;
 const TEX_MAX_SIDE = 256;
+
+// Finest native forecast-grid step among all active areas. Shared by every area's raster so
+// that neighbors sample the field at the same density and their colors agree at the border.
+function finestGridStep() {
+    let lat = Infinity, lon = Infinity;
+    activeWindLayers.forEach(layer => {
+        const pts = pointsInArea(lastGridPts, layer.area);
+        if (pts.length < 2) return;
+        const step = nativeGridSteps(pts);
+        lat = Math.min(lat, step.lat);
+        lon = Math.min(lon, step.lon);
+    });
+    return { lat, lon };
+}
 
 class WindParticleLayer {
     constructor(area) {
@@ -177,7 +206,9 @@ class WindParticleLayer {
         this.bgCanvas = document.createElement('canvas');
         this.bgCanvas.style.position = 'absolute';
         this.bgCanvas.style.pointerEvents = 'none';
-        pane.appendChild(this.bgCanvas);
+        // Prepended so that where areas overlap the first one shows on top, matching the area
+        // showWindPopupAt() in plan.html picks for its readout.
+        intensityGroup(map).prepend(this.bgCanvas);
         this.bgCtx = this.bgCanvas.getContext('2d');
 
         this.canvas = document.createElement('canvas');
@@ -299,11 +330,14 @@ class WindParticleLayer {
         if (!this.gl) return;
         const a = this.area;
         const bounds = { latMin: a.lat_min, latMax: a.lat_max, lonMin: a.lon_min, lonMax: a.lon_max };
-        const pts = pointsInArea(lastGridPts, a);
+        // Interpolate from every area's points, not just this one's: otherwise adjacent areas
+        // compute different values along their common border and a visible seam appears.
+        // An area with no data of its own stays blank.
+        const pts = pointsInArea(lastGridPts, a).length ? lastGridPts : [];
 
         let texW = TEX_MAX_SIDE, texH = TEX_MAX_SIDE;
-        if (pts.length >= 2) {
-            const step = nativeGridSteps(pts);
+        const step = finestGridStep();
+        if (Number.isFinite(step.lat) && Number.isFinite(step.lon)) {
             const clamp = n => Math.min(TEX_MAX_SIDE, Math.max(TEX_MIN_SIDE, Math.ceil(n)));
             texW = clamp((bounds.lonMax - bounds.lonMin) / step.lon * TEX_PER_GRID_STEP);
             texH = clamp((bounds.latMax - bounds.latMin) / step.lat * TEX_PER_GRID_STEP);
@@ -344,6 +378,35 @@ class WindParticleLayer {
     }
 
     draw() {
-        if (this.visible && this.wind && this.wind.windData) this.wind.draw();
+        if (!this.hasStreaks()) return;
+        this.wind.draw();
+        this.maskOverlaps();
+    }
+
+    hasStreaks() {
+        return this.visible && !!this.wind && !!this.wind.windData;
+    }
+
+    // Erases this area's streaks where an earlier area already draws its own, so they don't
+    // double up in overlaps. Same precedence as the background wash: first area wins.
+    maskOverlaps() {
+        const gl = this.gl;
+        const own = this.visibleBounds;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);   // WindGL.draw() leaves its own one bound
+        gl.enable(gl.SCISSOR_TEST);
+        for (const other of activeWindLayers) {     // insertion order = area order
+            if (other === this) break;
+            if (!other.hasStreaks()) continue;
+            const r = other.visibleBounds;
+            const left = Math.max(own.left, r.left);
+            const right = Math.min(own.left + own.width, r.left + r.width);
+            const top = Math.max(own.top, r.top);
+            const bottom = Math.min(own.top + own.height, r.top + r.height);
+            if (left >= right || top >= bottom) continue;
+            // Scissor coordinates start at the canvas's bottom-left corner.
+            gl.scissor(left - own.left, own.top + own.height - bottom, right - left, bottom - top);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+        gl.disable(gl.SCISSOR_TEST);
     }
 }
