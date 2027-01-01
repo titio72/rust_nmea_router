@@ -529,8 +529,6 @@ All endpoints in this section are **[write]**.
 
 ---
 
-### Delete Trip
-
 ### Set Trip "Do Not Sync" Mark
 
 **Endpoint**: `POST /api/trip_no_sync`
@@ -542,6 +540,8 @@ Marked trips are left out of [Push to Remote](#push-to-remote): they are never s
 **Response**: `{ "status": "ok", "data": null, "error": null }`
 
 ---
+
+### Delete Trip
 
 **Endpoint**: `DELETE /api/delete_trip?id=<trip_id>`
 
@@ -639,9 +639,9 @@ curl -X POST -F "file=@trip_132.json" http://localhost:8080/api/import_trip
 
 The import (and the sync receive endpoint, which uses it) restores each row's `wct` and adds every table in the top-level `wct` array that the database doesn't have yet (by `table_id`); a table already present is left as it is.
 
----
-
 An optional `"no_sync": true` in the file's `trip` object marks the imported trip "do not sync"; the sync receive endpoint ignores it. Importing a trip that is already marked keeps the mark. Exports never include it.
+
+---
 
 ### List Exports
 
