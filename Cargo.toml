@@ -66,3 +66,6 @@ path = "src/bin/backfill_legs.rs"
 name = "backfill_pos_stats"
 path = "src/bin/backfill_pos_stats.rs"
 
+[[bin]]
+name = "import_legacy_trips"
+path = "src/bin/import_legacy_trips.rs"

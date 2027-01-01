@@ -1,5 +1,10 @@
 # Legacy Trip Import Implementation Plan
 
+> **Status 2026-12-31:** Tasks 1-4 are implemented, with changes described in the
+> revised spec; where this plan's code differs from `src/legacy_import/`, the code
+> is right. Task 5 is done for the **local** database: 106 trips,
+> 151,260 track rows and 568,598 environmental rows imported and verified.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Import the 106 pre-2020 trips from the legacy `nmearouter` database (old `trip`/`track`/`meteo` tables) into the live `nmea_router` production database, synthesizing the fields `track` never recorded (COG, heading, wind angle) from position and the separate `meteo` table.

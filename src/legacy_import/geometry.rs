@@ -1,25 +1,28 @@
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc};
 use chrono_tz::Europe::Rome;
 
-/// Converts a naive Europe/Rome local timestamp (as stored by the legacy
-/// `nmearouter` database) to UTC, DST-aware.
-pub fn rome_local_to_utc(naive: NaiveDateTime) -> DateTime<Utc> {
-    match Rome.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
-        // Fall-back DST transition (clocks repeat an hour): pick the earlier
-        // (still-summer) offset, consistent with how the ambiguous hour is
-        // ordered in the source data.
-        chrono::LocalResult::Ambiguous(dt, _) => dt.with_timezone(&Utc),
-        // Spring-forward DST transition (this local time never existed):
-        // shift forward by an hour and resolve again.
-        chrono::LocalResult::None => {
-            let adjusted = naive + chrono::Duration::hours(1);
-            match Rome.from_local_datetime(&adjusted) {
-                chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
-                _ => Utc.from_utc_datetime(&naive),
-            }
-        }
+/// Offset (local minus UTC) of the legacy clock for a trip starting at `trip_start`.
+///
+/// Measured by fitting the recorded pressure against ERA5 (true UTC): the clock
+/// showed Europe/Rome time, but picked up a DST change only between trips, never
+/// while running, so one offset holds for a whole trip. It never applied the
+/// change of 2019-10-27 and stayed on UTC+2 from then on.
+pub fn legacy_clock_offset(trip_start: NaiveDateTime) -> Duration {
+    let summer = Duration::hours(2);
+    let last_dst_change = NaiveDate::from_ymd_opt(2019, 10, 27).unwrap_or_default().and_time(NaiveTime::MIN);
+    if trip_start >= last_dst_change {
+        return summer;
     }
+    match Rome.offset_from_local_datetime(&trip_start).earliest() {
+        Some(offset) => Duration::seconds(offset.fix().local_minus_utc().into()),
+        // The hour skipped in spring: the clock had not been moved forward.
+        None => Duration::hours(1),
+    }
+}
+
+/// Converts a legacy local timestamp to UTC with the offset of its trip.
+pub fn legacy_to_utc(naive: NaiveDateTime, offset: Duration) -> DateTime<Utc> {
+    (naive - offset).and_utc()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -51,18 +54,18 @@ pub fn nearest_reading(readings: &[Reading], target: NaiveDateTime, bound_secs: 
 }
 
 /// Underway: COG = bearing from the previous position to the current one
-/// (`crate::utilities::haversine_heading`), heading = COG. Moored, or no
-/// previous position: both `None`.
+/// (`crate::utilities::haversine_heading`), heading = COG. Moored, no
+/// previous position, or no movement: both `None`.
 pub fn derive_cog_heading(prev: Option<(f64, f64)>, cur: (f64, f64), is_moored: bool) -> (Option<f64>, Option<f64>) {
     if is_moored {
         return (None, None);
     }
     match prev {
-        Some((plat, plon)) => {
+        Some((plat, plon)) if (plat, plon) != cur => {
             let cog = crate::utilities::haversine_heading(plat, plon, cur.0, cur.1);
             (Some(cog), Some(cog))
         }
-        None => (None, None),
+        _ => (None, None),
     }
 }
 
@@ -78,22 +81,35 @@ pub fn derive_wind_angle(twd_deg: Option<f64>, cog_deg: Option<f64>) -> Option<f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
 
-    #[test]
-    fn test_rome_local_to_utc_winter_offset_is_one_hour() {
-        // Empirically confirmed: nmearouter's 2020-01-03 07:43:03 local is the
-        // same instant as live nmea_router trip id=2's start, 2020-01-03T06:43:03Z.
-        let naive = NaiveDate::from_ymd_opt(2020, 1, 3).unwrap().and_hms_opt(7, 43, 3).unwrap();
-        let utc = rome_local_to_utc(naive);
-        assert_eq!(utc.to_rfc3339(), "2020-01-03T06:43:03+00:00");
+    fn dt(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(y, mo, d).unwrap().and_hms_opt(h, mi, 0).unwrap()
     }
 
     #[test]
-    fn test_rome_local_to_utc_summer_offset_is_two_hours() {
-        let naive = NaiveDate::from_ymd_opt(2020, 7, 15).unwrap().and_hms_opt(12, 0, 0).unwrap();
-        let utc = rome_local_to_utc(naive);
-        assert_eq!(utc.to_rfc3339(), "2020-07-15T10:00:00+00:00");
+    fn test_clock_offset_follows_rome_time() {
+        assert_eq!(legacy_clock_offset(dt(2017, 2, 6, 12, 0)), Duration::hours(1));
+        assert_eq!(legacy_clock_offset(dt(2017, 8, 13, 12, 0)), Duration::hours(2));
+        assert_eq!(legacy_clock_offset(dt(2016, 10, 30, 6, 33)), Duration::hours(1));
+    }
+
+    #[test]
+    fn test_clock_offset_stays_at_two_hours_after_october_2019() {
+        assert_eq!(legacy_clock_offset(dt(2019, 10, 26, 6, 27)), Duration::hours(2));
+        assert_eq!(legacy_clock_offset(dt(2019, 11, 10, 2, 21)), Duration::hours(2));
+        assert_eq!(legacy_clock_offset(dt(2019, 12, 29, 10, 37)), Duration::hours(2));
+    }
+
+    #[test]
+    fn test_trip_across_spring_dst_night_stays_monotonic() {
+        // Trip 86: the clock ran through 02:00-03:00, an hour Rome time skips.
+        let offset = legacy_clock_offset(dt(2019, 3, 30, 10, 5));
+        let utc: Vec<_> = [(1, 40), (2, 10), (2, 40), (3, 10)]
+            .iter()
+            .map(|&(h, m)| legacy_to_utc(dt(2019, 3, 31, h, m), offset))
+            .collect();
+        assert_eq!(utc[0].to_rfc3339(), "2019-03-31T00:40:00+00:00");
+        assert!(utc.windows(2).all(|w| w[1] - w[0] == Duration::minutes(30)));
     }
 
     #[test]
@@ -134,6 +150,11 @@ mod tests {
         let (cog, hdg) = derive_cog_heading(Some((43.0, 10.0)), (43.0, 10.0), true);
         assert_eq!(cog, None);
         assert_eq!(hdg, None);
+    }
+
+    #[test]
+    fn test_derive_cog_heading_unchanged_position_is_none() {
+        assert_eq!(derive_cog_heading(Some((43.0, 10.0)), (43.0, 10.0), false), (None, None));
     }
 
     #[test]

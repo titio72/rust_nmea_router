@@ -118,9 +118,10 @@ src/
     signalk_messages.rs       # SignalK delta paths and vessel context
     broadcast_manager.rs      # SignalK broadcast channels
   gap_filler/                 # Log parser + record synthesizer for the gap_filler binary
-  legacy_import/              # WIP: import of pre-2020 trips from the legacy nmearouter DB (not compiled yet)
+  legacy_import/              # Import of pre-2020 trips from the legacy nmearouter DB (import_legacy_trips binary)
   bin/                        # Extra binaries (see [[bin]] in Cargo.toml)
     gap_filler.rs             # Backfill vessel_status/environmental_data from backup logs
+    import_legacy_trips.rs    # Import pre-2020 trips from the legacy nmearouter DB
     mcp_server.rs             # The nmea_router MCP server (trip/track/metrics tools)
     backfill_legs.rs          # Rebuild trip_legs_cache for all trips
     backfill_pos_stats.rs     # Backfill point-of-sail columns on trips

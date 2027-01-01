@@ -434,3 +434,18 @@ gap_filler --logs <dir> --from YYYY-MM-DD --to YYYY-MM-DD [--dry-run]
 ```
 
 The `--dry-run` flag reports what would be written without touching the database.
+
+---
+
+## 12. Legacy Trip Import
+
+**File:** [src/bin/import_legacy_trips.rs](../src/bin/import_legacy_trips.rs), [src/legacy_import/](../src/legacy_import/)
+
+A standalone, one-off binary that imports the 106 trips of 2016-2019 from the predecessor system's `nmearouter` database into the configured database. It is not installed on the boat. Importing again replaces the trips instead of duplicating them.
+
+```
+import_legacy_trips [--dry-run] [--config <path>] [--legacy-host H] [--legacy-port P]
+                    [--legacy-user U] [--legacy-password P] [--legacy-database D]
+```
+
+Field mapping, clock offsets and data cleaning: [design](superpowers/specs/2026-09-04-legacy-trip-import-design.md).
