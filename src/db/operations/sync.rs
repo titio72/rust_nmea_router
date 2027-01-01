@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::error::Error;
 use tracing::{info, warn};
 
-/// Payload sent from boat to viewer's `/api/sync/manifest` endpoint: every
-/// local trip's UUID and current version. Replaces the old UUID-list-plus-
+/// Payload sent from boat to viewer's `/api/sync/manifest` endpoint: the UUID
+/// and current version of every local trip not marked `no_sync`. Replaces the old UUID-list-plus-
 /// timestamp-cursor exchange — the receiving side diffs this directly
 /// against its own stored versions.
 #[derive(Debug, Serialize, Deserialize)]
@@ -72,6 +72,7 @@ pub struct SyncStatus {
 
 impl VesselDatabase {
     /// Returns export-format JSON values for the trips whose UUID is in the given list.
+    /// Trips marked `no_sync` are skipped even when listed.
     pub fn get_trips_by_uuids(
         &self,
         uuids: &[String],
@@ -94,7 +95,7 @@ impl VesselDatabase {
         let mut conn = self.pool.get_conn()?;
         let ids: Vec<i64> = conn.exec(
             format!(
-                "SELECT id FROM trips WHERE uuid IN ({}) ORDER BY end_timestamp ASC",
+                "SELECT id FROM trips WHERE uuid IN ({}) AND no_sync = FALSE ORDER BY end_timestamp ASC",
                 uuid_list
             ),
             (),
@@ -286,13 +287,26 @@ impl VesselDatabase {
         Ok(SyncStatus { last_synced_at })
     }
 
-    /// Returns `{uuid: version}` for every trip with a non-null UUID. Sent as
-    /// the manifest payload; the receiving side diffs it directly against its
-    /// own stored versions — no cursor or timestamp involved.
+    /// Returns `{uuid: version}` for every trip with a non-null UUID, marked
+    /// `no_sync` or not. The receiving side diffs the manifest against this.
     pub fn get_trip_versions(&self) -> Result<std::collections::HashMap<String, u64>, Box<dyn Error>> {
         let mut conn = self.pool.get_conn()?;
         let rows: Vec<(String, u64)> = conn.exec(
             "SELECT uuid, version FROM trips WHERE uuid IS NOT NULL",
+            (),
+        )?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Returns `{uuid: version}` for every trip to push: those with a non-null
+    /// UUID that are not marked `no_sync`. Sent as the manifest payload, so the
+    /// receiving side deletes its copy of any trip missing here.
+    pub fn get_trip_versions_to_sync(
+        &self,
+    ) -> Result<std::collections::HashMap<String, u64>, Box<dyn Error>> {
+        let mut conn = self.pool.get_conn()?;
+        let rows: Vec<(String, u64)> = conn.exec(
+            "SELECT uuid, version FROM trips WHERE uuid IS NOT NULL AND no_sync = FALSE",
             (),
         )?;
         Ok(rows.into_iter().collect())
@@ -741,6 +755,65 @@ mod tests {
         assert_eq!(versions.len(), 2);
         assert_eq!(versions.get(&uuid1), Some(&1));
         assert_eq!(versions.get(&uuid2), Some(&1));
+    }
+
+    /// Two trips, A and B, as `[(id, uuid); 2]`.
+    fn make_two_trips(db: &VesselDatabase) -> [(u32, String); 2] {
+        let t = SystemTime::now();
+        [
+            make_trip(db, "Trip A", t, 2),
+            make_trip(db, "Trip B", t.add(Duration::from_secs(3 * ONE_HOUR_S)), 2),
+        ]
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn test_no_sync_trip_is_left_out_of_the_push() {
+        let db = setup_db();
+        let [(id_a, uuid_a), (_, uuid_b)] = make_two_trips(&db);
+        db.set_trip_no_sync(id_a as i64, true).unwrap();
+
+        let to_sync = db.get_trip_versions_to_sync().unwrap();
+        assert_eq!(to_sync.keys().collect::<Vec<_>>(), vec![&uuid_b]);
+        assert_eq!(
+            db.get_trip_versions().unwrap().len(),
+            2,
+            "the receiving side's own list stays complete"
+        );
+
+        let sent = db.get_trips_by_uuids(&[uuid_a.clone(), uuid_b.clone()]).unwrap();
+        assert_eq!(sent.len(), 1, "a marked trip is never exported, even if asked for");
+        assert_eq!(sent[0]["trip"]["uuid"], uuid_b.as_str());
+
+        db.update_trip_description(id_a as i64, "Edited").unwrap();
+        assert!(
+            !db.get_trip_versions_to_sync().unwrap().contains_key(&uuid_a),
+            "an edit does not bring it back"
+        );
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn test_marking_a_synced_trip_removes_it_and_unmarking_pushes_it_again() {
+        let db = setup_db();
+        let [(id_a, uuid_a), (_, uuid_b)] = make_two_trips(&db);
+        // What the viewer holds after a full sync of A and B.
+        let viewer = db.get_trip_versions().unwrap();
+
+        db.set_trip_no_sync(id_a as i64, true).unwrap();
+        let manifest = db.get_trip_versions_to_sync().unwrap();
+        let keep: Vec<String> = manifest.keys().cloned().collect();
+        let orphans = db.find_orphan_trip_details(&keep).unwrap();
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].uuid, uuid_a);
+        assert!(compute_uuids_to_push(&viewer, &manifest).is_empty());
+
+        db.set_trip_no_sync(id_a as i64, false).unwrap();
+        let after_removal = HashMap::from([(uuid_b.clone(), viewer[&uuid_b])]);
+        assert_eq!(
+            compute_uuids_to_push(&after_removal, &db.get_trip_versions_to_sync().unwrap()),
+            vec![uuid_a]
+        );
     }
 
     /// Regression test for the original bug: a trip edited locally after its

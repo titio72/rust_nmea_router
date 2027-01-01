@@ -136,6 +136,12 @@ pub struct TripDescriptionQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct TripNoSyncQuery {
+    pub id: u32,
+    pub no_sync: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CorrectEngineStatusQuery {
     pub trip_id: u32,
     pub start_timestamp: String,
@@ -703,6 +709,23 @@ pub async fn update_trip_description(
                 error!(?bt, "Backtrace for error");
                 Ok(Json(ApiResponse::error(e.to_string())))
             }
+        }
+    }
+}
+
+/// Mark a trip as "do not sync" (never pushed to the trips viewer), or clear the mark.
+pub async fn set_trip_no_sync(
+    State(state): State<AppState>,
+    Json(params): Json<TripNoSyncQuery>,
+) -> Json<ApiResponse<()>> {
+    match state.db().set_trip_no_sync(params.id as i64, params.no_sync) {
+        Ok(()) => {
+            info!(trip_id = params.id, no_sync = params.no_sync, "Trip no_sync mark updated");
+            Json(ApiResponse::ok(()))
+        }
+        Err(e) => {
+            error!(error = %e, trip_id = params.id, "Failed to update trip no_sync mark");
+            Json(ApiResponse::error(e.to_string()))
         }
     }
 }
@@ -1551,7 +1574,7 @@ pub async fn post_sync_push(
         }
     };
 
-    let trip_versions = match state.db().get_trip_versions() {
+    let trip_versions = match state.db().get_trip_versions_to_sync() {
         Ok(v) => v,
         Err(e) => {
             error!(error = %e, "Sync: failed to get trip versions");
@@ -2303,6 +2326,7 @@ pub fn create_api_router(state: AppState) -> Router {
     if !read_only {
         router = router
             .route("/trip_description", post(update_trip_description))
+            .route("/trip_no_sync", post(set_trip_no_sync))
             .route("/delete_trip", delete(delete_trip))
             .route("/trim_trip", post(trim_trip))
             .route("/bump_trip_version", post(bump_trip_version))
@@ -4459,6 +4483,47 @@ mod tests {
             health: crate::health::HealthHandle::new(crate::config::HealthConfig::default(), true, std::time::Instant::now()),
         };
         create_api_router(state)
+    }
+
+    fn trip_no_sync_request(id: u32, no_sync: bool) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/trip_no_sync")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"id": id, "no_sync": no_sync}).to_string()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    async fn test_trip_no_sync_endpoint() {
+        use crate::db::test_helpers::add_test_trip;
+        let (app, db) = create_clean_test_app();
+        let start = SystemTime::now();
+        let end = start + std::time::Duration::from_secs(3600);
+        let trip_id =
+            add_test_trip(&db.read().unwrap(), "Trip".to_string(), start, end, 1.0, 0.0, 3_600_000, 0, 0)
+                .unwrap();
+
+        let (status, json) = call_api(app.clone(), trip_no_sync_request(trip_id, true)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["status"], "ok");
+        let get_trip = Request::builder()
+            .uri(format!("/trip?id={trip_id}"))
+            .body(Body::empty())
+            .unwrap();
+        let (_, json) = call_api(app.clone(), get_trip).await;
+        assert_eq!(json["data"]["no_sync"], true);
+
+        let (_, json) = call_api(app, trip_no_sync_request(999_999, true)).await;
+        assert_eq!(json["status"], "error");
+    }
+
+    #[tokio::test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    async fn test_trip_no_sync_absent_when_read_only() {
+        let (status, _) = call_api(create_test_app_read_only(), trip_no_sync_request(1, true)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     async fn get_status(app: Router, uri: &str) -> StatusCode {

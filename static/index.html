@@ -693,6 +693,7 @@
                 card.setAttribute('data-moored-time', trip.moored_time_ms || 0);
                 card.setAttribute('data-uuid', trip.uuid || '');
                 if (trip.version != null) card.setAttribute('data-version', trip.version);
+                if (trip.no_sync) card.setAttribute('data-no-sync', '');
                 if (readOnly) card.setAttribute('data-readonly', 'true');
 
                 grid.appendChild(card);
@@ -736,11 +737,14 @@
 
         // Event delegation for trip-action custom events from Web Components
         document.addEventListener('trip-action', (event) => {
-            const { action, trip_id, description } = event.detail;
+            const { action, trip_id, description, no_sync } = event.detail;
 
             switch(action) {
                 case 'edit':
                     openEditModal(event, trip_id, description);
+                    break;
+                case 'no-sync':
+                    toggleNoSync(event.target, trip_id, no_sync);
                     break;
                 case 'export':
                     exportTrip(event, trip_id);
@@ -1439,6 +1443,28 @@
             } catch (error) {
                 console.error('Error updating trip description:', error);
                 alert('Failed to update trip description. Check console for details.');
+            }
+        }
+
+        // Updates the card in place: re-rendering the list would scroll to the last opened trip.
+        async function toggleNoSync(card, tripId, currentNoSync) {
+            const id = parseInt(tripId, 10);
+            const noSync = !currentNoSync;
+            try {
+                const response = await fetch('/api/trip_no_sync', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id, no_sync: noSync })
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const result = await response.json();
+                if (result.status !== 'ok') throw new Error(result.error || 'unknown error');
+                const trip = (window.allTrips || []).find(t => t.id === id);
+                if (trip) trip.no_sync = noSync;
+                card.set_no_sync(noSync);
+            } catch (error) {
+                console.error('Error updating the "do not sync" mark:', error);
+                alert('Failed to update the "do not sync" mark: ' + error.message);
             }
         }
 

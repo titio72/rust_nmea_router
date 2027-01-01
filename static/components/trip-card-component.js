@@ -23,6 +23,7 @@ class TripCard extends HTMLElement {
             moored_time_ms: parseInt(this.getAttribute('data-moored-time')) || 0,
             uuid: this.getAttribute('data-uuid') || '',
             version: this.getAttribute('data-version') || '',
+            no_sync: this.hasAttribute('data-no-sync'),
             readOnly: this.getAttribute('data-readonly') === 'true'
         };
 
@@ -87,6 +88,10 @@ class TripCard extends HTMLElement {
                     display: flex;
                     gap: 5px;
                 }
+
+                .app-btn[aria-pressed="true"] {
+                    color: #e74c3c;
+                }
             </style>
 
             <div class="app-card">
@@ -100,6 +105,7 @@ class TripCard extends HTMLElement {
                     </div>
                     <div class="trip-buttons">
                         ${!trip_data.readOnly ? `<button class="app-btn" data-action="edit" title="Edit description"><app-icon name="pencil"></app-icon></button>` : ''}
+                        ${!trip_data.readOnly ? `<button class="app-btn" data-action="no-sync"><app-icon name="no-sync"></app-icon></button>` : ''}
                         <button class="app-btn" data-action="export" title="Export trip"><app-icon name="download"></app-icon></button>
                         ${!trip_data.readOnly ? `<button class="app-btn" data-action="trim" title="Trim trip"><app-icon name="scissors"></app-icon></button>` : ''}
                         ${!trip_data.readOnly ? `<button class="app-btn" data-action="delete" title="Delete trip"><app-icon name="trash"></app-icon></button>` : ''}
@@ -160,7 +166,17 @@ class TripCard extends HTMLElement {
             </div>
         `;
 
+        this.set_no_sync(trip_data.no_sync);
         this.attach_event_listeners(trip_data);
+    }
+
+    /** Show whether the trip is marked "do not sync". */
+    set_no_sync(no_sync) {
+        this.toggleAttribute('data-no-sync', no_sync);
+        const btn = this.shadowRoot.querySelector('[data-action="no-sync"]');
+        if (!btn) return;
+        btn.setAttribute('aria-pressed', String(no_sync));
+        btn.title = no_sync ? 'Not synced: click to sync again' : 'Do not sync';
     }
 
     attach_event_listeners(trip_data) {
@@ -169,7 +185,7 @@ class TripCard extends HTMLElement {
                 e.stopPropagation();
                 const action = btn.getAttribute('data-action');
                 this.dispatchEvent(new CustomEvent('trip-action', {
-                    detail: { action, trip_id: trip_data.id, description: trip_data.description },
+                    detail: { action, trip_id: trip_data.id, description: trip_data.description, no_sync: this.hasAttribute('data-no-sync') },
                     bubbles: true,
                     composed: true
                 }));

@@ -38,6 +38,9 @@ to vessel_status and environmental_data manually.
   buckets partition the sailing rows that have a non-NULL wind angle, so they sum to at
   most `total_distance_sailed` / `total_time_sailing`)
 - `description` — auto-generated "Trip YYYY-MM-DD"; user-editable
+- `no_sync` (BOOLEAN, default FALSE) — TRUE = "do not sync": the trip is never pushed to Railway. Set from
+  the trip card or `POST /api/trip_no_sync`. Belongs to one database: exports leave it out, and importing
+  the trip again keeps it. The legacy (pre-2020) import sets it on every trip it imports.
 
 ### vessel_status
 - One row every 30 s while underway, every 30 min while moored
@@ -151,10 +154,14 @@ to vessel_status and environmental_data manually.
 Every trip carries a `version` counter (`BIGINT UNSIGNED`, starts at 1).
 `exec_trip_update` (`src/db/operations/trip_update.rs`) is the only function
 allowed to write to `trips` in place, and it always bumps `version` — so no
-write path can forget to. The boat's push sync sends `{uuid: version}` for
-every trip; the remote diffs it directly against its own stored versions and
-reports back exactly which UUIDs need pushing. There is no timestamp cursor
-involved in this decision anymore.
+write path can forget to. The push sync sends `{uuid: version}` for every trip
+not marked `no_sync`; the trips viewer (Railway) diffs it directly against its
+own stored versions and reports back exactly which UUIDs need pushing. There is
+no timestamp cursor involved in this decision anymore.
+
+The viewer deletes every trip missing from that list. Marking a trip that was
+already synced therefore removes it from the viewer at the next sync; clearing
+the mark uploads it again.
 
 Any direct SQL edit — including a manual `UPDATE trips` statement — must
 include `version = version + 1` in its SET clause, or the change will

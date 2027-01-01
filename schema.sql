@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS trips (
     total_time_running BIGINT NOT NULL DEFAULT 0 COMMENT 'Sailing time with folded TWA >= 120 deg, in milliseconds',
     uuid CHAR(36) NULL COMMENT 'UUID v4 for portable trip identification (used for import deduplication)',
     version BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Bumped on every change to this row; drives remote sync change-detection',
+    no_sync BOOLEAN NOT NULL DEFAULT FALSE COMMENT 'TRUE = never pushed to the trips viewer by the sync',
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'Legacy: superseded by version for remote sync change-detection; nothing reads this column anymore',
     INDEX idx_end_timestamp (end_timestamp),
     INDEX idx_start_timestamp (start_timestamp),
@@ -147,6 +148,7 @@ COMMENT='Stores vessel trips with sailing vs motoring breakdown';
 -- ALTER TABLE trips ADD COLUMN total_time_upwind BIGINT NOT NULL DEFAULT 0;
 -- ALTER TABLE trips ADD COLUMN total_time_reaching BIGINT NOT NULL DEFAULT 0;
 -- ALTER TABLE trips ADD COLUMN total_time_running BIGINT NOT NULL DEFAULT 0;
+-- ALTER TABLE trips ADD COLUMN no_sync BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- ============================================================================
 -- HEATMAP CACHE TABLE

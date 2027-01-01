@@ -58,6 +58,8 @@ pub struct HealthCheckManager {
 pub struct TripSummary {
     pub id: u32,
     pub version: u64,
+    /// TRUE = never pushed to the trips viewer by the sync.
+    pub no_sync: bool,
     pub uuid: Option<String>,
     pub description: String,
     pub start_date: String,

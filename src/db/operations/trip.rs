@@ -31,6 +31,25 @@ impl VesselDatabase {
         Ok(())
     }
 
+    /// Mark a trip as "do not sync" (or clear the mark). Marked trips are left out of
+    /// the push to the trips viewer, which then deletes any copy it holds.
+    pub fn set_trip_no_sync(&self, trip_id: i64, no_sync: bool) -> Result<(), AppError> {
+        let mut conn = self.pool.get_conn()?;
+        exec_trip_update(
+            &mut conn,
+            "no_sync = :no_sync",
+            params! {
+                "no_sync" => no_sync,
+                "trip_id" => trip_id,
+            },
+        )?;
+        // version always changes, so an existing trip always counts as affected.
+        if conn.affected_rows() == 0 {
+            return Err(AppError::Database(format!("Trip {trip_id} not found")));
+        }
+        Ok(())
+    }
+
     /// Delete a trip and all associated data
     /// This will delete environmental data, vessel status data, and finally the trip record
     pub fn delete_trip(&self, trip_id: u32) -> Result<(), AppError> {
@@ -414,6 +433,45 @@ mod tests {
         time::{Duration, SystemTime},
     };
     const ONE_HOUR_S: u64 = 3600;
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn test_set_trip_no_sync_round_trip() {
+        let db = setup_db();
+        let t = SystemTime::now();
+        let id = add_test_trip(
+            &db,
+            "No Sync Test".to_string(),
+            t,
+            t.add(Duration::from_secs(ONE_HOUR_S)),
+            0.0,
+            0.0,
+            0,
+            0,
+            0,
+        )
+        .expect("Failed to insert test trip");
+        assert!(!db.fetch_trip(id).unwrap().unwrap().no_sync, "unmarked by default");
+
+        db.set_trip_no_sync(id as i64, true).unwrap();
+        let trip = db.fetch_trip(id).unwrap().unwrap();
+        assert!(trip.no_sync);
+        assert_eq!(trip.version, 2);
+        let by_uuid = db.fetch_trip_by_uuid(trip.uuid.as_deref().unwrap()).unwrap().unwrap();
+        assert!(by_uuid.no_sync);
+        let listed = db.fetch_trips(None, None).unwrap();
+        assert_eq!(listed.iter().map(|t| t.no_sync).collect::<Vec<_>>(), vec![true]);
+
+        db.set_trip_no_sync(id as i64, false).unwrap();
+        assert!(!db.fetch_trip(id).unwrap().unwrap().no_sync);
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn test_set_trip_no_sync_unknown_trip_is_an_error() {
+        let db = setup_db();
+        assert!(db.set_trip_no_sync(999_999, true).is_err());
+    }
 
     #[test]
     #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).

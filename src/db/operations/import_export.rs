@@ -395,14 +395,16 @@ impl VesselDatabase {
             .map_err(|e| AppError::Database(format!("Invalid start_timestamp format: {}", e)))?;
 
         let mut existing_version: Option<u64> = None;
+        let mut existing_no_sync = false;
         if let Some(uuid) = import_uuid {
             // UUID present: if a trip with this UUID already exists, delete it first (replace semantics)
-            let existing: Option<(u64, u64)> = conn.exec_first(
-                "SELECT id, version FROM trips WHERE uuid = :uuid LIMIT 1",
+            let existing: Option<(u64, u64, bool)> = conn.exec_first(
+                "SELECT id, version, no_sync FROM trips WHERE uuid = :uuid LIMIT 1",
                 params! { "uuid" => uuid },
             )?;
-            if let Some((id, version)) = existing {
+            if let Some((id, version, no_sync)) = existing {
                 existing_version = Some(version);
+                existing_no_sync = no_sync;
                 info!("Import: deleting existing trip {} with UUID {} before re-import", id, uuid);
                 self.delete_trip(id as u32)?;
             }
@@ -444,10 +446,15 @@ impl VesselDatabase {
             existing_version.unwrap_or(0) + 1
         };
 
+        // The "do not sync" mark belongs to this database: a replaced trip keeps it.
+        // A file can also ask for it (the legacy importer does), a sync push cannot.
+        let no_sync = existing_no_sync
+            || (!is_sync && trip["no_sync"].as_bool().unwrap_or(false));
+
         // Insert trip
         tx.exec_drop(
-            "INSERT INTO trips (description, start_timestamp, end_timestamp, total_distance_sailed, total_distance_motoring, total_time_sailing, total_time_motoring, total_time_moored, uuid, version)
-             VALUES (:desc, :start_ts, :end_ts, :dist_sailed, :dist_motoring, :time_sailing, :time_motoring, :time_moored, :uuid, :version)",
+            "INSERT INTO trips (description, start_timestamp, end_timestamp, total_distance_sailed, total_distance_motoring, total_time_sailing, total_time_motoring, total_time_moored, uuid, version, no_sync)
+             VALUES (:desc, :start_ts, :end_ts, :dist_sailed, :dist_motoring, :time_sailing, :time_motoring, :time_moored, :uuid, :version, :no_sync)",
             params! {
                 "desc" => description,
                 "start_ts" => new_trip_start.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
@@ -460,6 +467,7 @@ impl VesselDatabase {
                 "time_moored" => total_time_moored,
                 "uuid" => &effective_uuid,
                 "version" => new_version,
+                "no_sync" => no_sync,
             },
         )?;
         
@@ -869,6 +877,50 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&db.export_trip_to_string(trip_id).unwrap()).unwrap();
         assert!(v.get("wct").is_none());
+    }
+
+    /// A minimal trip file with a fixed UUID; `extra` is spliced into its `trip` object.
+    fn no_sync_payload(extra: &str) -> String {
+        format!(
+            r#"{{"trip": {{"desc": "No Sync", "start": "2018-05-01T10:00:00.000Z",
+            "end": "2018-05-01T10:05:00.000Z", "dist_sail": 0.0, "dist_motor": 0.0,
+            "t_sail": 0, "t_motor": 0, "t_moor": 0,
+            "uuid": "ffffffff-1111-2222-3333-444444444444", "ver": 1{extra}}},
+            "vs": [], "em": []}}"#
+        )
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn test_import_keeps_the_no_sync_mark() {
+        let db = setup_db();
+        let no_sync = |id: i64| db.fetch_trip(id as u32).unwrap().unwrap().no_sync;
+
+        let id = db.import_trip(&no_sync_payload(""), false).unwrap();
+        assert!(!no_sync(id));
+        db.set_trip_no_sync(id, true).unwrap();
+        let id = db.import_trip(&no_sync_payload(""), false).unwrap();
+        assert!(no_sync(id), "manual re-import");
+        let id = db.import_trip(&no_sync_payload(""), true).unwrap();
+        assert!(no_sync(id), "sync receive");
+    }
+
+    #[test]
+    #[ignore] // Requires a live MariaDB test database (see CLAUDE.md / DB_ANALYST.md).
+    fn test_import_reads_no_sync_except_on_a_sync_receive() {
+        let db = setup_db();
+        let no_sync = |id: i64| db.fetch_trip(id as u32).unwrap().unwrap().no_sync;
+        let marked = no_sync_payload(r#", "no_sync": true"#);
+
+        let id = db.import_trip(&marked, true).unwrap();
+        assert!(!no_sync(id), "ignored on a sync receive");
+        let id = db.import_trip(&marked, false).unwrap();
+        assert!(no_sync(id));
+
+        // The mark belongs to this database, so exports leave it out.
+        let json: serde_json::Value =
+            serde_json::from_str(&db.export_trip_to_string(id).unwrap()).unwrap();
+        assert!(json["trip"].get("no_sync").is_none());
     }
 
     #[test]

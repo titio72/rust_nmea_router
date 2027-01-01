@@ -22,16 +22,22 @@ Setting `can.enabled: false` in config automatically forces `read_only: true` â€
 
 ## Syncing trips from the boat
 
-The boat runs `nmea_router` (full mode); the trips viewer is the sync target. The user triggers a sync manually, and the boat pushes all new or updated trips to the viewer. After sync, both databases contain the same trips.
+The boat runs `nmea_router` (full mode); the trips viewer is the sync target. The user triggers a sync manually, and the boat pushes all new or updated trips to the viewer. After sync, both databases contain the same trips, except those marked "do not sync".
 
 ### How it works
 
 1. The boat calls `POST /api/sync/push`.
-2. It sends all trip UUIDs + full data for trips changed since the last sync.
-3. The viewer receives them at `POST /api/sync/receive`, deletes trips that no longer exist on the boat, and upserts the updated ones.
+2. It sends the UUID and version of every trip not marked "do not sync", then full data for the trips the viewer lacks or holds at a lower version.
+3. The viewer receives them at `POST /api/sync/receive`, deletes trips that no longer exist on the boat or are marked "do not sync", and upserts the updated ones.
 4. Both ends record the sync timestamp in `system_status`.
 
-Data transfer is incremental: only trips whose `end_timestamp` is newer than the last sync are re-sent. On the first sync, all trips are transferred.
+### Keeping a trip off the viewer
+
+The "Do not sync" button on a trip's card (or `POST /api/trip_no_sync`) marks the trip. Marked trips are never sent. If the viewer already has the trip, the next sync deletes it there; the sync preview lists it under "To delete on remote" first. Clearing the mark uploads the trip again.
+
+### Transfer
+
+Data transfer is incremental: only trips the viewer lacks, or holds at a lower version, are sent. On the first sync, all trips are transferred.
 
 ### Configuration
 

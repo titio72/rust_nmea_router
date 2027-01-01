@@ -92,6 +92,7 @@ curl "http://localhost:8080/api/trip?id=132"
   "data": {
     "id": 132,
     "uuid": "6f1c0a52-...",
+    "no_sync": false,
     "description": "Weekend sail",
     "start_date": "2026-02-01T08:00:00.000Z",
     "end_date": "2026-02-02T17:30:00.000Z",
@@ -528,6 +529,18 @@ All endpoints in this section are **[write]**.
 
 ### Delete Trip
 
+### Set Trip "Do Not Sync" Mark
+
+**Endpoint**: `POST /api/trip_no_sync`
+
+**Request Body** (JSON): `{ "id": 132, "no_sync": true }`
+
+Marked trips are left out of [Push to Remote](#push-to-remote): they are never sent, and a copy already on the trips viewer is deleted at the next push. An unknown `id` returns an error.
+
+**Response**: `{ "status": "ok", "data": null, "error": null }`
+
+---
+
 **Endpoint**: `DELETE /api/delete_trip?id=<trip_id>`
 
 Deletes the trip and all associated data.
@@ -625,6 +638,8 @@ curl -X POST -F "file=@trip_132.json" http://localhost:8080/api/import_trip
 The import (and the sync receive endpoint, which uses it) restores each row's `wct` and adds every table in the top-level `wct` array that the database doesn't have yet (by `table_id`); a table already present is left as it is.
 
 ---
+
+An optional `"no_sync": true` in the file's `trip` object marks the imported trip "do not sync"; the sync receive endpoint ignores it. Importing a trip that is already marked keeps the mark. Exports never include it.
 
 ### List Exports
 
@@ -746,7 +761,7 @@ Used to mirror trips from the boat to a remote instance. `GET /api/sync/status` 
 
 **Endpoint**: `POST /api/sync/push[?dry_run=true]` **[write]**
 
-Requires `sync.enabled`, `sync.target_url` and `sync.api_key` in config. With `dry_run=true` nothing is written or deleted on the remote.
+Requires `sync.enabled`, `sync.target_url` and `sync.api_key` in config. With `dry_run=true` nothing is written or deleted on the remote. Trips marked `no_sync` are left out.
 
 **Response** (`data`): `deleted_count`, `upserted_count`, `synced_at`, `dry_run`, and, for dry runs only, `to_add` and `to_update` (arrays of `{uuid, description, start, end}`) plus the trips the remote would delete.
 
