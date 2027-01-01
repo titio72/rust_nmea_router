@@ -302,7 +302,7 @@ impl NmeaRouterMcp {
         to_json(data)
     }
 
-    #[tool(description = "Get monthly sailing and motoring distance summary, optionally filtered to a specific year")]
+    #[tool(description = "Get monthly sailing, motoring and unknown-engine distance summary, optionally filtered to a specific year")]
     async fn get_monthly_statistics(
         &self,
         Parameters(MonthlyStatsParams { year }): Parameters<MonthlyStatsParams>,

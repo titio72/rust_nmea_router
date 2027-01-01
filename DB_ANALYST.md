@@ -103,6 +103,9 @@ to vessel_status and environmental_data manually.
 
 ### heatmap_cache
 - Pre-computed per-day sailing distance; MUST be invalidated after any edit to vessel_status
+- Sailing = `engine_on = 0`, motoring = `engine_on = 1`; unknown-engine distance is only in `distance_nm`, so it is
+  `distance_nm - sailing_distance_nm - motoring_distance_nm` (trip totals differ: they count it as sailing)
+- Also the source of the yearly statistics page, which fills any missing past day before reading it
 - Delete affected rows; the app recomputes on next request:
   DELETE FROM heatmap_cache WHERE date BETWEEN DATE('<new_start>') AND DATE('<new_end>');
 
@@ -389,7 +392,7 @@ The `nmea_router` MCP server (`target/debug/mcp_server`, or `target/release/mcp_
 | `get_metrics` | Environmental time-series: `wind_speed`, `wind_dir`, `roll`, `pressure`, `cabin_temp`, `water_temp`, `humidity` |
 | `get_speed_distribution` | Speed histogram split by sailing vs motoring |
 | `get_wind_statistics` | Wind rose data (72 × 5° buckets) |
-| `get_monthly_statistics` | Monthly sailing/motoring distance; optional `year` filter |
+| `get_monthly_statistics` | Monthly sailing/motoring/unknown-engine distance; optional `year` filter |
 | `trim_trip` | Remove moored padding, recalculate aggregates, invalidate caches (atomic) |
 | `fix_mooring_status` | Correct a mislabeled mooring period: set `is_moored` for `[start, end]`; if `true`, also resamples the window to the moored cadence, recomputes trip aggregates, invalidates caches (atomic) |
 | `bump_trip_version` | Bump a trip's version with no other field changes (for direct SQL corrections that don't touch `trips` itself) |

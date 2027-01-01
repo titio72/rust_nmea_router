@@ -157,7 +157,7 @@ COMMENT='Stores vessel trips with sailing vs motoring breakdown';
 -- Today is never cached (still being written); all past days are cached after first computation.
 CREATE TABLE IF NOT EXISTS heatmap_cache (
     date DATE NOT NULL COMMENT 'UTC date of the aggregated sailing distance',
-    distance_nm DOUBLE NOT NULL DEFAULT 0 COMMENT 'Total distance (sailing + motoring) in nautical miles',
+    distance_nm DOUBLE NOT NULL DEFAULT 0 COMMENT 'Total distance (sailing + motoring + unknown engine status) in nautical miles',
     sailing_distance_nm DOUBLE NOT NULL DEFAULT 0 COMMENT 'Distance with engine off (engine_on=0) in nautical miles',
     motoring_distance_nm DOUBLE NOT NULL DEFAULT 0 COMMENT 'Distance with engine on (engine_on=1) in nautical miles',
     upwind_distance_nm DOUBLE NOT NULL DEFAULT 0 COMMENT 'Sailing distance with folded TWA <= 60 deg, in nautical miles',

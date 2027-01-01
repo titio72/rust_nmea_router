@@ -315,6 +315,8 @@ Legs of a trip (segments between mooring events), with sailing/motoring breakdow
 
 ### Get Monthly Statistics
 
+Distance per calendar month, from January of the first year with recorded distance to the current month, including months with none. `unknown_distance_nm` is the distance with unknown engine status (all trips imported from before 2020): it is in neither the sailing nor the motoring distance, nor in the point-of-sail ones. The trip totals differ: they count it as sailing.
+
 **Endpoint**: `GET /api/monthly_statistics`
 
 **Response**:
@@ -325,7 +327,7 @@ Legs of a trip (segments between mooring events), with sailing/motoring breakdow
     "months": [
       {
         "year": 2026, "month": 2, "date": "2026-02",
-        "sailing_distance_nm": 120.5, "motoring_distance_nm": 30.0,
+        "sailing_distance_nm": 120.5, "motoring_distance_nm": 30.0, "unknown_distance_nm": 0.0,
         "upwind_distance_nm": 40.0, "reaching_distance_nm": 60.0, "running_distance_nm": 20.5,
         "upwind_time_ms": 36000000, "reaching_time_ms": 50000000, "running_time_ms": 18000000
       }

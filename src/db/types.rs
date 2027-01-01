@@ -268,6 +268,8 @@ pub struct MonthlyStatistic {
     pub date: String,
     pub sailing_distance_nm: f64,
     pub motoring_distance_nm: f64,
+    /// Distance with unknown engine status, in neither of the two above
+    pub unknown_distance_nm: f64,
     pub upwind_distance_nm: f64,
     pub reaching_distance_nm: f64,
     pub running_distance_nm: f64,

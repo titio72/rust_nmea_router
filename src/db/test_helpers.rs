@@ -41,6 +41,7 @@ pub fn reset_test_db(db: &VesselDatabase) -> Result<(), Box<dyn Error>> {
     conn.query_drop("TRUNCATE TABLE forecast_fetch")?;
     conn.query_drop("TRUNCATE TABLE forecast_area")?;
     conn.query_drop("TRUNCATE TABLE wind_correction_table")?;
+    conn.query_drop("TRUNCATE TABLE heatmap_cache")?;
 
     // Re-enable foreign key checks
     conn.query_drop("SET FOREIGN_KEY_CHECKS = 1")?;

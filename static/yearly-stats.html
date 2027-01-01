@@ -130,6 +130,10 @@
             color: var(--text-secondary);
         }
 
+        /* Hidden when every recorded mile has a known engine status */
+        .noUnknownEngine .unknownEngine {
+            display: none;
+        }
     </style>
 </head>
 <body>
@@ -152,6 +156,11 @@
                     <div class="analyticsValue" id="totalMotoring">0</div>
                     <div class="analyticsDetail">nm</div>
                 </div>
+                <div class="analyticsCard unknownEngine">
+                    <div class="analyticsCardTitle">Engine Unknown</div>
+                    <div class="analyticsValue" id="totalUnknown">0</div>
+                    <div class="analyticsDetail">nm</div>
+                </div>
                 <div class="analyticsCard">
                     <div class="analyticsCardTitle">Total Distance</div>
                     <div class="analyticsValue" id="totalDistance">0</div>
@@ -160,7 +169,7 @@
                 <div class="analyticsCard">
                     <div class="analyticsCardTitle">Sailing Percentage</div>
                     <div class="analyticsValue" id="sailingPercent">0%</div>
-                    <div class="analyticsDetail">of total distance</div>
+                    <div class="analyticsDetail">of distance with known engine status</div>
                 </div>
                 <div class="analyticsCard">
                     <div class="analyticsCardTitle">Total Upwind</div>
@@ -197,6 +206,7 @@
                         <th>Year</th>
                         <th>Sailing (nm)</th>
                         <th>Motoring (nm)</th>
+                        <th class="unknownEngine">Engine Unknown (nm)</th>
                         <th>Upwind (nm)</th>
                         <th>Reaching (nm)</th>
                         <th>Running (nm)</th>
@@ -218,6 +228,7 @@
             light: {
                 sailing: '#2980b9',
                 motoring: '#95a5a6',
+                unknown: '#c98a1b',
                 text: '#1a1a1a',
                 border: '#ddd',
                 bg: '#f5f5f5'
@@ -225,6 +236,7 @@
             dark: {
                 sailing: '#3498db',
                 motoring: '#bdc3c7',
+                unknown: '#e0a030',
                 text: '#e0e8f0',
                 border: '#2a4a6f',
                 bg: '#0a1628'
@@ -254,6 +266,41 @@
         function getChartColors() {
             const isDark = document.body.classList.contains('dark-theme');
             return isDark ? chartColors.dark : chartColors.light;
+        }
+
+        // Datasets of a stacked distance bar chart; "Engine unknown" only when there is any
+        function distanceDatasets(sailing, motoring, unknown, colors) {
+            const dataset = (key, label, data) => ({
+                key,
+                label,
+                data,
+                backgroundColor: colors[key],
+                borderColor: colors[key],
+                borderWidth: 1
+            });
+            const datasets = [
+                dataset('sailing', 'Sailing', sailing),
+                dataset('motoring', 'Motoring', motoring)
+            ];
+            if (unknown.some(nm => nm > 0)) {
+                datasets.push(dataset('unknown', 'Engine unknown', unknown));
+            }
+            return datasets;
+        }
+
+        function recolorDistanceDatasets(chart, colors) {
+            chart.data.datasets.forEach(dataset => {
+                dataset.backgroundColor = colors[dataset.key];
+                dataset.borderColor = colors[dataset.key];
+            });
+        }
+
+        // Tooltip line with the height of the whole stacked bar
+        function stackedTotal(items) {
+            if (items.length === 0) return '';
+            const index = items[0].dataIndex;
+            const total = items[0].chart.data.datasets.reduce((sum, d) => sum + d.data[index], 0);
+            return 'Total: ' + Math.round(total) + ' nm';
         }
 
         async function loadStatistics() {
@@ -288,6 +335,7 @@
                     yearlyData[month.year] = {
                         sailing: 0,
                         motoring: 0,
+                        unknown: 0,
                         upwind: 0,
                         reaching: 0,
                         running: 0
@@ -295,6 +343,7 @@
                 }
                 yearlyData[month.year].sailing += month.sailing_distance_nm;
                 yearlyData[month.year].motoring += month.motoring_distance_nm;
+                yearlyData[month.year].unknown += month.unknown_distance_nm;
                 yearlyData[month.year].upwind += month.upwind_distance_nm;
                 yearlyData[month.year].reaching += month.reaching_distance_nm;
                 yearlyData[month.year].running += month.running_distance_nm;
@@ -303,6 +352,7 @@
             // Calculate totals
             let totalSailing = 0;
             let totalMotoring = 0;
+            let totalUnknown = 0;
             let totalUpwind = 0;
             let totalReaching = 0;
             let totalRunning = 0;
@@ -310,13 +360,16 @@
             Object.values(yearlyData).forEach(year => {
                 totalSailing += year.sailing;
                 totalMotoring += year.motoring;
+                totalUnknown += year.unknown;
                 totalUpwind += year.upwind;
                 totalReaching += year.reaching;
                 totalRunning += year.running;
             });
 
-            const totalDistance = totalSailing + totalMotoring;
-            const sailingPercent = totalDistance > 0 ? ((totalSailing / totalDistance) * 100).toFixed(1) : 0;
+            const totalKnown = totalSailing + totalMotoring;
+            const totalDistance = totalKnown + totalUnknown;
+            // Distance with unknown engine status says nothing about sailing vs motoring
+            const sailingPercent = totalKnown > 0 ? ((totalSailing / totalKnown) * 100).toFixed(1) : 0;
             // Point-of-sail is a subdivision of sailing, so its percentage is relative to
             // total sailing distance, not total distance (matches trip.html's convention).
             const upwindPercent = totalSailing > 0 ? ((totalUpwind / totalSailing) * 100).toFixed(1) : 0;
@@ -326,6 +379,8 @@
             // Update summary
             document.getElementById('totalSailing').textContent = Math.round(totalSailing);
             document.getElementById('totalMotoring').textContent = Math.round(totalMotoring);
+            document.getElementById('totalUnknown').textContent = Math.round(totalUnknown);
+            document.getElementById('statsContent').classList.toggle('noUnknownEngine', totalUnknown === 0);
             document.getElementById('totalDistance').textContent = Math.round(totalDistance);
             document.getElementById('sailingPercent').textContent = sailingPercent + '%';
             document.getElementById('totalUpwind').textContent = Math.round(totalUpwind);
@@ -359,7 +414,7 @@
             monthlyData.forEach(m => {
                 if (m.month <= currentMonth) {
                     if (!ytdByYear[m.year]) ytdByYear[m.year] = 0;
-                    ytdByYear[m.year] += m.sailing_distance_nm + m.motoring_distance_nm;
+                    ytdByYear[m.year] += m.sailing_distance_nm + m.motoring_distance_nm + m.unknown_distance_nm;
                 }
             });
 
@@ -368,19 +423,21 @@
             const years = Object.keys(yearlyData).sort((a, b) => b - a);
 
             // Find max total and max YTD
-            const maxTotal = Math.max(...years.map(y => yearlyData[y].sailing + yearlyData[y].motoring));
+            const maxTotal = Math.max(...years.map(y => yearlyData[y].sailing + yearlyData[y].motoring + yearlyData[y].unknown));
             const ytdValues = years.map(y => ytdByYear[y] !== undefined ? ytdByYear[y] : -Infinity);
             const maxYtd = Math.max(...ytdValues);
 
             years.forEach(year => {
                 const sailing = yearlyData[year].sailing;
                 const motoring = yearlyData[year].motoring;
+                const unknown = yearlyData[year].unknown;
                 const upwind = yearlyData[year].upwind;
                 const reaching = yearlyData[year].reaching;
                 const running = yearlyData[year].running;
-                const total = sailing + motoring;
+                const total = sailing + motoring + unknown;
                 const pct = total > 0 ? ((sailing / total) * 100).toFixed(1) : '0.0';
                 const pctM = total > 0 ? ((motoring / total) * 100).toFixed(1) : '0.0';
+                const pctU = total > 0 ? ((unknown / total) * 100).toFixed(1) : '0.0';
                 // Point-of-sail is a subdivision of sailing, so its percentage is relative to
                 // this row's sailing distance, not the row's total (matches the summary cards).
                 const pctUpwind = sailing > 0 ? ((upwind / sailing) * 100).toFixed(1) : '0.0';
@@ -395,6 +452,7 @@
                     `<td>${year}</td>
                     <td class="tableValue">${Math.round(sailing)}<br><span class="tablePercentage">${pct}%</span></td>
                     <td class="tableValue">${Math.round(motoring)}<br><span class="tablePercentage">${pctM}%</span></td>
+                    <td class="tableValue unknownEngine">${Math.round(unknown)}<br><span class="tablePercentage">${pctU}%</span></td>
                     <td class="tableValue">${upwind.toFixed(1)}<br><span class="tablePercentage">${pctUpwind}%</span></td>
                     <td class="tableValue">${reaching.toFixed(1)}<br><span class="tablePercentage">${pctReaching}%</span></td>
                     <td class="tableValue">${running.toFixed(1)}<br><span class="tablePercentage">${pctRunning}%</span></td>
@@ -419,6 +477,7 @@
             const labels = recent.map(m => `${monthNames[m.month - 1]} ${m.year}`);
             const sailingData = recent.map(m => m.sailing_distance_nm);
             const motoringData = recent.map(m => m.motoring_distance_nm);
+            const unknownData = recent.map(m => m.unknown_distance_nm);
 
             const colors = getChartColors();
             const ctx = document.getElementById('monthlyChart').getContext('2d');
@@ -431,22 +490,7 @@
                 type: 'bar',
                 data: {
                     labels: labels,
-                    datasets: [
-                        {
-                            label: 'Sailing',
-                            data: sailingData,
-                            backgroundColor: colors.sailing,
-                            borderColor: colors.sailing,
-                            borderWidth: 1
-                        },
-                        {
-                            label: 'Motoring',
-                            data: motoringData,
-                            backgroundColor: colors.motoring,
-                            borderColor: colors.motoring,
-                            borderWidth: 1
-                        }
-                    ]
+                    datasets: distanceDatasets(sailingData, motoringData, unknownData, colors)
                 },
                 options: {
                     responsive: true,
@@ -461,19 +505,14 @@
                             backgroundColor: colors.bg === '#0a1628' ? 'rgba(15, 31, 60, 0.9)' : 'rgba(255, 255, 255, 0.9)',
                             titleColor: colors.text,
                             bodyColor: colors.text,
+                            footerColor: colors.text,
                             borderColor: colors.border,
                             borderWidth: 1,
                             callbacks: {
                                 label: function(context) {
                                     return context.dataset.label + ': ' + Math.round(context.parsed.y) + ' nm';
                                 },
-                                afterLabel: function(context) {
-                                    if (context.datasetIndex === 1) {
-                                        const total = context.chart.data.datasets[0].data[context.dataIndex] +
-                                                      context.chart.data.datasets[1].data[context.dataIndex];
-                                        return 'Total: ' + Math.round(total) + ' nm';
-                                    }
-                                }
+                                footer: stackedTotal
                             }
                         },
                         title: {
@@ -511,10 +550,7 @@
                 monthlyChart.options.scales.y.grid.color = colors.border;
                 monthlyChart.options.plugins.legend.labels.color = colors.text;
                 monthlyChart.options.plugins.title.color = colors.text;
-                monthlyChart.data.datasets[0].backgroundColor = colors.sailing;
-                monthlyChart.data.datasets[0].borderColor = colors.sailing;
-                monthlyChart.data.datasets[1].backgroundColor = colors.motoring;
-                monthlyChart.data.datasets[1].borderColor = colors.motoring;
+                recolorDistanceDatasets(monthlyChart, colors);
                 monthlyChart.update();
             }
         }
@@ -527,7 +563,7 @@
                 if (!yearMonthData[month.year]) {
                     yearMonthData[month.year] = {};
                 }
-                const total = month.sailing_distance_nm + month.motoring_distance_nm;
+                const total = month.sailing_distance_nm + month.motoring_distance_nm + month.unknown_distance_nm;
                 yearMonthData[month.year][month.month] = total;
             });
 
@@ -546,7 +582,11 @@
                 'rgba(155, 89, 182, 0.8)',   // Purple
                 'rgba(52, 73, 94, 0.8)',     // Dark Blue
                 'rgba(22, 160, 133, 0.8)',   // Turquoise
-                'rgba(241, 196, 15, 0.8)'    // Yellow
+                'rgba(241, 196, 15, 0.8)',   // Yellow
+                'rgba(236, 112, 170, 0.8)',  // Pink
+                'rgba(141, 85, 36, 0.8)',    // Brown
+                'rgba(0, 188, 212, 0.8)',    // Cyan
+                'rgba(127, 140, 141, 0.8)'   // Gray
             ];
 
             // Create datasets for each year
@@ -659,6 +699,7 @@
             const years = Object.keys(yearlyData).sort((a, b) => a - b);
             const sailingData = years.map(year => yearlyData[year].sailing);
             const motoringData = years.map(year => yearlyData[year].motoring);
+            const unknownData = years.map(year => yearlyData[year].unknown);
 
             const colors = getChartColors();
             const ctx = document.getElementById('yearlyChart').getContext('2d');
@@ -671,34 +712,22 @@
                 type: 'bar',
                 data: {
                     labels: years,
-                    datasets: [
-                        {
-                            label: 'Sailing',
-                            data: sailingData,
-                            backgroundColor: colors.sailing,
-                            borderColor: colors.sailing,
-                            borderWidth: 1
-                        },
-                        {
-                            label: 'Motoring',
-                            data: motoringData,
-                            backgroundColor: colors.motoring,
-                            borderColor: colors.motoring,
-                            borderWidth: 1
-                        }
-                    ]
+                    datasets: distanceDatasets(sailingData, motoringData, unknownData, colors)
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
                     plugins: {
                         legend: {
-                            display: false
+                            display: true,
+                            position: 'top',
+                            labels: { color: colors.text }
                         },
                         tooltip: {
                             backgroundColor: colors.bg === '#0a1628' ? 'rgba(15, 31, 60, 0.9)' : 'rgba(255, 255, 255, 0.9)',
                             titleColor: colors.text,
                             bodyColor: colors.text,
+                            footerColor: colors.text,
                             borderColor: colors.border,
                             borderWidth: 1,
                             callbacks: {
@@ -710,13 +739,7 @@
                                     label += Math.round(context.parsed.y) + ' nm';
                                     return label;
                                 },
-                                afterLabel: function(context) {
-                                    if (context.datasetIndex === 1) {
-                                        const total = context.chart.data.datasets[0].data[context.dataIndex] + 
-                                                    context.chart.data.datasets[1].data[context.dataIndex];
-                                        return 'Total: ' + Math.round(total) + ' nm';
-                                    }
-                                }
+                                footer: stackedTotal
                             }
                         }
                     },
@@ -755,11 +778,9 @@
                 yearlyChart.options.scales.x.grid.color = colors.border;
                 yearlyChart.options.scales.y.ticks.color = colors.text;
                 yearlyChart.options.scales.y.grid.color = colors.border;
+                yearlyChart.options.plugins.legend.labels.color = colors.text;
                 
-                yearlyChart.data.datasets[0].backgroundColor = colors.sailing;
-                yearlyChart.data.datasets[0].borderColor = colors.sailing;
-                yearlyChart.data.datasets[1].backgroundColor = colors.motoring;
-                yearlyChart.data.datasets[1].borderColor = colors.motoring;
+                recolorDistanceDatasets(yearlyChart, colors);
                 
                 yearlyChart.update();
             }

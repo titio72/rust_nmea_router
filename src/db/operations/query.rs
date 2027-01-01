@@ -586,9 +586,10 @@ impl VesselDatabase {
         }
     }
 
-    /// Fetch monthly statistics since January 2020
+    /// Fetch monthly statistics since January of the first year with recorded distance
     /// Returns monthly sailed and motored nautical miles, including months with no activity
     pub fn fetch_monthly_statistics(&self) -> Result<MonthlyStatistics, AppError> {
+        self.fill_heatmap_cache()?;
         let mut conn = self.pool.get_conn()?;
 
         let results: Vec<mysql::Row> = conn.query(
@@ -596,6 +597,7 @@ impl VesselDatabase {
                      MONTH(`date`) as month,
                      SUM(sailing_distance_nm) as sailing_distance,
                      SUM(motoring_distance_nm) as motoring_distance,
+                     SUM(distance_nm - sailing_distance_nm - motoring_distance_nm) as unknown_distance,
                      SUM(upwind_distance_nm) as upwind_distance,
                      SUM(reaching_distance_nm) as reaching_distance,
                      SUM(running_distance_nm) as running_distance,
@@ -607,27 +609,23 @@ impl VesselDatabase {
               ORDER BY year ASC, month ASC",
         )?;
 
-        // heatmap_cache is only populated lazily (when the heatmap view is requested) and
-        // deliberately never caches "today" (see fetch_heatmap). Any day after the last
-        // cached date is therefore missing here — most importantly the still-open current
-        // day/trip. Fill that gap by summing vessel_status directly for everything after
-        // the newest cached date.
+        // heatmap_cache deliberately never holds "today" (see fetch_heatmap), so the
+        // still-open current day/trip is missing here. Add it by summing vessel_status
+        // directly for everything after the newest cached date.
         let last_cached_date: Option<String> = conn
             .query_first::<Option<String>, _>(
                 r"SELECT DATE_FORMAT(MAX(`date`), '%Y-%m-%d') FROM heatmap_cache",
             )?
             .flatten();
 
-        // NOTE: the point-of-sail buckets below gate on `engine_on = 0`, deliberately
-        // matching this query's own pre-existing `sailing_distance` condition rather than
-        // the `engine_on != 1` used at trip/leg level — so Unknown-engine (2) rows are
-        // excluded from sailing here only. Pre-existing inconsistency, kept for consistency
-        // with the sailing/motoring totals served by this same query.
+        // Unknown-engine distance (engine_on = 2, e.g. all imported pre-2020 trips) is reported
+        // on its own: neither sailing nor motoring, and in no point-of-sail bucket.
         let live_results: Vec<mysql::Row> = conn.exec(
             r"SELECT YEAR(timestamp) as year,
                      MONTH(timestamp) as month,
                      SUM(CASE WHEN engine_on = 0 THEN COALESCE(total_distance_nm, 0) ELSE 0 END) as sailing_distance,
                      SUM(CASE WHEN engine_on = 1 THEN COALESCE(total_distance_nm, 0) ELSE 0 END) as motoring_distance,
+                     SUM(CASE WHEN engine_on NOT IN (0, 1) THEN COALESCE(total_distance_nm, 0) ELSE 0 END) as unknown_distance,
                      SUM(CASE WHEN engine_on = 0 AND average_wind_angle_deg IS NOT NULL
                               AND LEAST(average_wind_angle_deg, 360 - average_wind_angle_deg) <= 60
                               THEN COALESCE(total_distance_nm, 0) ELSE 0 END) as upwind_distance,
@@ -656,25 +654,12 @@ impl VesselDatabase {
             },
         )?;
 
-        /*
-        // Get all trip data grouped by year and month
-        let results: Vec<mysql::Row> = conn.query(
-            r"SELECT YEAR(start_timestamp) as year,
-                     MONTH(start_timestamp) as month,
-                     SUM(total_distance_sailed) as sailing_distance,
-                     SUM(total_distance_motoring) as motoring_distance
-              FROM trips
-              WHERE start_timestamp >= '2020-01-01'
-              GROUP BY YEAR(start_timestamp), MONTH(start_timestamp)
-              ORDER BY year ASC, month ASC",
-        )?;
-        */
-
         // Build a map of (year, month) -> (sailing_distance, motoring_distance, upwind_distance,
-        // reaching_distance, running_distance, upwind_time, reaching_time, running_time)
+        // reaching_distance, running_distance, upwind_time, reaching_time, running_time,
+        // unknown_distance)
         let mut month_data: std::collections::HashMap<
             (i32, u32),
-            (f64, f64, f64, f64, f64, u64, u64, u64),
+            (f64, f64, f64, f64, f64, u64, u64, u64, f64),
         > = std::collections::HashMap::new();
 
         for row in results {
@@ -692,6 +677,10 @@ impl VesselDatabase {
                 .unwrap_or(0.0);
             let motoring_distance: f64 = row
                 .get_opt::<f64, _>("motoring_distance")
+                .and_then(|v| v.ok())
+                .unwrap_or(0.0);
+            let unknown_distance: f64 = row
+                .get_opt::<f64, _>("unknown_distance")
                 .and_then(|v| v.ok())
                 .unwrap_or(0.0);
             let upwind_distance: f64 = row
@@ -730,6 +719,7 @@ impl VesselDatabase {
                     upwind_time,
                     reaching_time,
                     running_time,
+                    unknown_distance,
                 ),
             );
         }
@@ -749,6 +739,10 @@ impl VesselDatabase {
                 .unwrap_or(0.0);
             let motoring_distance: f64 = row
                 .get_opt::<f64, _>("motoring_distance")
+                .and_then(|v| v.ok())
+                .unwrap_or(0.0);
+            let unknown_distance: f64 = row
+                .get_opt::<f64, _>("unknown_distance")
                 .and_then(|v| v.ok())
                 .unwrap_or(0.0);
             let upwind_distance: f64 = row
@@ -778,7 +772,7 @@ impl VesselDatabase {
 
             let entry = month_data
                 .entry((year, month))
-                .or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0));
+                .or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0));
             entry.0 += sailing_distance;
             entry.1 += motoring_distance;
             entry.2 += upwind_distance;
@@ -787,17 +781,25 @@ impl VesselDatabase {
             entry.5 += upwind_time;
             entry.6 += reaching_time;
             entry.7 += running_time;
+            entry.8 += unknown_distance;
         }
 
-        // Generate all months from January 2020 to now
+        // Generate all months from January of the first year with any distance to now
         use chrono::Datelike;
         let now = chrono::Local::now();
         let current_year = now.year();
         let current_month = now.month();
 
+        let first_year = month_data
+            .iter()
+            .filter(|(_, totals)| totals.0 + totals.1 + totals.8 > 0.0)
+            .map(|((year, _), _)| *year)
+            .min()
+            .unwrap_or(current_year);
+
         let mut all_months = Vec::new();
 
-        for year in 2020..=current_year {
+        for year in first_year..=current_year {
             let start_month = 1;
             let end_month = if year == current_year {
                 current_month
@@ -815,10 +817,11 @@ impl VesselDatabase {
                     upwind_time,
                     reaching_time,
                     running_time,
+                    unknown_dist,
                 ) = month_data
                     .get(&(year, month))
                     .copied()
-                    .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0));
+                    .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0));
 
                 let date = format!("{:04}-{:02}", year, month);
 
@@ -828,6 +831,8 @@ impl VesselDatabase {
                     date,
                     sailing_distance_nm: sailing_dist,
                     motoring_distance_nm: motoring_dist,
+                    // A difference of sums in the cache: drop the rounding residue
+                    unknown_distance_nm: if unknown_dist > 0.001 { unknown_dist } else { 0.0 },
                     upwind_distance_nm: upwind_dist,
                     reaching_distance_nm: reaching_dist,
                     running_distance_nm: running_dist,
@@ -2395,9 +2400,7 @@ impl VesselDatabase {
 
         // Step 3: Recompute from the first missing date to cache_end using a simple range query
         if let Some(from_dt) = recompute_from {
-            // NOTE: `engine_on = 0` in the point-of-sail buckets deliberately matches this
-            // query's own pre-existing `sailing_distance` condition (not the `engine_on != 1`
-            // used at trip/leg level), so Unknown-engine (2) rows are excluded from sailing here.
+            // Unknown-engine rows (engine_on = 2) count only towards total_distance.
             let results: Vec<mysql::Row> = conn.exec(
                 "SELECT DATE_FORMAT(timestamp, '%Y-%m-%d') as day, \
                         COALESCE(SUM(COALESCE(total_distance_nm, 0)), 0) as total_distance, \
@@ -2424,11 +2427,11 @@ impl VesselDatabase {
                                           AND LEAST(average_wind_angle_deg, 360 - average_wind_angle_deg) >= 120 \
                                      THEN COALESCE(total_time_ms, 0) ELSE 0 END), 0) as running_time \
                  FROM vessel_status \
-                 WHERE timestamp >= :from_dt AND DATE(timestamp) <= :cache_end AND is_moored = 0 \
+                 WHERE timestamp >= :from_dt AND timestamp < :day_after_end AND is_moored = 0 \
                  GROUP BY DATE_FORMAT(timestamp, '%Y-%m-%d')",
                 mysql::params! {
                     "from_dt" => from_dt.to_string(),
-                    "cache_end" => cache_end.to_string(),
+                    "day_after_end" => (cache_end + chrono::Duration::days(1)).to_string(),
                 },
             )?;
 
@@ -2557,9 +2560,7 @@ impl VesselDatabase {
         // Step 4: Always recompute today fresh if it falls within the requested window
         if end_dt >= today {
             let today_str = today.format("%Y-%m-%d").to_string();
-            // NOTE: `engine_on = 0` in the point-of-sail buckets deliberately matches this
-            // query's own pre-existing `sailing_distance` condition (not the `engine_on != 1`
-            // used at trip/leg level), so Unknown-engine (2) rows are excluded from sailing here.
+            // Unknown-engine rows (engine_on = 2) count only towards total_distance.
             let row: Option<mysql::Row> = conn.exec_first(
                 "SELECT \
                     COALESCE(SUM(COALESCE(total_distance_nm, 0)), 0) as total_distance, \
@@ -2652,6 +2653,43 @@ impl VesselDatabase {
             total_sailing_distance,
             total_motoring_distance,
         })
+    }
+
+    /// Cache every past day since the first underway record that is not in heatmap_cache
+    /// yet, so that totals read from the cache are complete even for periods nobody has
+    /// opened in the heatmap (or that were invalidated since).
+    fn fill_heatmap_cache(&self) -> Result<(), AppError> {
+        let yesterday = chrono::Utc::now().date_naive() - chrono::Duration::days(1);
+        let (first_day, cached): (NaiveDate, std::collections::HashSet<String>) = {
+            let mut conn = self.pool.get_conn()?;
+            let first: Option<String> = conn.query_first(
+                "SELECT DATE_FORMAT(timestamp, '%Y-%m-%d') FROM vessel_status \
+                 WHERE is_moored = 0 ORDER BY timestamp LIMIT 1",
+            )?;
+            let Some(first) = first else {
+                return Ok(());
+            };
+            let first_day = NaiveDate::parse_from_str(&first, "%Y-%m-%d")
+                .map_err(|e| AppError::Database(format!("Invalid date '{}': {}", first, e)))?;
+            let days: Vec<String> =
+                conn.query("SELECT DATE_FORMAT(date, '%Y-%m-%d') FROM heatmap_cache")?;
+            (first_day, days.into_iter().collect())
+        };
+
+        // fetch_heatmap() fills the 366 days ending at its argument
+        let mut end = yesterday;
+        while end >= first_day {
+            let start = (end - chrono::Duration::days(365)).max(first_day);
+            let complete = start
+                .iter_days()
+                .take_while(|d| *d <= end)
+                .all(|d| cached.contains(&d.format("%Y-%m-%d").to_string()));
+            if !complete {
+                self.fetch_heatmap(end)?;
+            }
+            end -= chrono::Duration::days(366);
+        }
+        Ok(())
     }
 
     /// Delete heatmap_cache rows that overlap [start_date, end_date] so they are
@@ -3951,6 +3989,51 @@ mod tests {
             0.001,
             "current month motoring distance should include uncached today",
         );
+    }
+
+    #[test]
+    #[ignore]
+    fn test_monthly_statistics_starts_at_first_year_with_data() {
+        let db = setup_db();
+        clear_heatmap_cache(&db);
+
+        // 2017-06-15, engine unknown (as on imported pre-2020 trips) + 2020-06-15, engine off.
+        // Only the later day is cached, so the older one is a gap before the newest cached day.
+        add_test_vessel_status(
+            &db, SystemTime::UNIX_EPOCH + Duration::from_secs(1_497_484_800), 41.0, 2.0, 5.0, 6.0,
+            Some(12.0), Some(20.0), false, EngineStatus::Unknown, 7.0, 600_000, None, None,
+        ).unwrap();
+        add_heatmap_status(
+            &db, SystemTime::UNIX_EPOCH + Duration::from_secs(1_592_179_200), 10.0,
+        );
+        db.fetch_heatmap(chrono::NaiveDate::from_ymd_opt(2020, 6, 30).unwrap()).unwrap();
+
+        // The second call reads everything from the cache and must return the same figures
+        for pass in ["first call", "second call"] {
+            let stats = db.fetch_monthly_statistics().unwrap();
+            assert_eq!((stats.months[0].year, stats.months[0].month), (2017, 1), "{pass}");
+            let month = |y: i32| stats.months.iter().find(|m| m.year == y && m.month == 6).unwrap();
+            assert_approx_equal(month(2017).unknown_distance_nm, 7.0, 0.001, pass);
+            assert_approx_equal(month(2017).sailing_distance_nm, 0.0, 0.001, pass);
+            assert_approx_equal(month(2017).motoring_distance_nm, 0.0, 0.001, pass);
+            assert_approx_equal(month(2017).upwind_distance_nm, 0.0, 0.001, pass);
+            assert_approx_equal(month(2020).sailing_distance_nm, 10.0, 0.001, pass);
+            assert_eq!(month(2020).unknown_distance_nm, 0.0, "{pass}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn test_monthly_statistics_reports_unknown_engine_of_uncached_today() {
+        let db = setup_db();
+        clear_heatmap_cache(&db);
+        add_heatmap_status_engine(&db, SystemTime::now(), 4.0, EngineStatus::Unknown);
+
+        let stats = db.fetch_monthly_statistics().unwrap();
+        let unknown: f64 = stats.months.iter().map(|m| m.unknown_distance_nm).sum();
+        let sailing: f64 = stats.months.iter().map(|m| m.sailing_distance_nm).sum();
+        assert_approx_equal(unknown, 4.0, 0.001, "unknown distance");
+        assert_approx_equal(sailing, 0.0, 0.001, "sailing distance");
     }
 
     #[test]
